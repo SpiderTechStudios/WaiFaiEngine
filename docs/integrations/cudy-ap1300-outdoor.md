@@ -105,8 +105,8 @@ After `POST /api/v1/routers` with `gateway_type=cudy`, open `GET /api/v1/routers
 | Captive Portal URL | `https://api.waifai.co.tz/connect?subdomain={subdomain}` (optional) |
 | **UAM Server** | `https://api.waifai.co.tz/api/cudy/portal/{portal_key}` |
 | **UAM Secret** | setup `radius_secret` / `callback_secret` |
-| **RADIUS Server 1** | Host reachable from Cudy running `cudy:radius-serve` (UDP 1812) |
-| RADIUS Server 2 | optional |
+| **RADIUS Server 1** | `api.waifai.co.tz` (UDP **1812**, production service `waifai-cudy-radius`) |
+| RADIUS Server 2 | optional / same |
 | **RADIUS Secret** | same as UAM Secret (unless you split later) |
 | **RADIUS NAS ID** | router `gateway_id` |
 | Preferred DNS | `8.8.8.8` |
@@ -160,7 +160,7 @@ See `.env.example` (`CUDY_*`). Important:
 | Env | Purpose |
 |-----|---------|
 | `CUDY_AUTHORIZATION_MODE=uam_logon` | Build chilli `/logon` after payment |
-| `CUDY_RADIUS_SERVER_ENABLED=true` | Allow `php artisan cudy:radius-serve` |
+| `CUDY_RADIUS_SERVER_ENABLED=true` | Production: enabled; supervised by `waifai-cudy-radius.service` |
 | `CUDY_PROTOCOL_VERIFIED=false` | Flip only after hardware success |
 | `CUDY_COA_ENABLED=false` | Keep false until CoA capture |
 
@@ -171,7 +171,7 @@ See `.env.example` (`CUDY_*`). Important:
 1. Prefer switch Cudy to **Wi‑Fi Router** for the first successful test.
 2. Register router in WaiFai (`gateway_type=cudy`), copy setup values.
 3. Fill Manual profile fields as in the table above.
-4. On the API host: set `CUDY_RADIUS_SERVER_ENABLED=true`, open UDP **1812**, run `php artisan cudy:radius-serve`.
+4. On production API: UDP **1812** is open and `systemctl status waifai-cudy-radius` should be **active**. RADIUS Server 1 = `api.waifai.co.tz`.
 5. Phone joins SSID → capture full redirect URL (DevTools / proxy). Save query keys.
 6. Confirm landing on `/connect`.
 7. Pay or redeem voucher.
@@ -231,8 +231,8 @@ See `.env.example` (`CUDY_*`). Important:
 
 - [ ] Wi‑Fi Router mode (or proven AP portal isolation)
 - [ ] Manual profile values from setup
-- [ ] UDP 1812 reachable from Cudy
-- [ ] `cudy:radius-serve` supervised (systemd)
+- [x] UDP 1812 reachable from internet (ufw + `waifai-cudy-radius.service`)
+- [x] `systemctl enable --now waifai-cudy-radius`
 - [ ] Payment domains in UAM Allowed
 - [ ] End-to-end pay + browse test
 - [ ] `CUDY_PROTOCOL_VERIFIED=true` only after success
