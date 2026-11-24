@@ -920,11 +920,15 @@
                             goToGateway(payment.gateway_auth_url);
                             return;
                         }
-                        // Cudy-only: shared /connect must not change MikroTik / WiFiDog /
-                        // Omada behaviour when gateway_auth_url is missing.
+                        // Cudy-only branch — MikroTik / WiFiDog / Omada unchanged.
                         if (PORTAL.gateway_type === 'cudy' && PORTAL.session_token) {
                             try {
-                                await api('POST', '/api/cudy/session/' + PORTAL.session_token + '/complete');
+                                const done = await api('POST', '/api/cudy/session/' + PORTAL.session_token + '/complete');
+                                const payload = done && done.data ? done.data : {};
+                                if (payload.next_action === 'redirect_gateway' && payload.gateway_auth_url) {
+                                    goToGateway(payload.gateway_auth_url);
+                                    return;
+                                }
                             } catch (e) { /* ignore */ }
                             setPaymentStatus(
                                 '<strong>Malipo yamefanikiwa.</strong><div>Kifurushi chako kiko tayari. Fungua kivinjari na jaribu intaneti.</div>' +
@@ -972,7 +976,12 @@
                 if (url) { goToGateway(url); return; }
                 if (PORTAL.gateway_type === 'cudy' && PORTAL.session_token) {
                     try {
-                        await api('POST', '/api/cudy/session/' + PORTAL.session_token + '/complete');
+                        const done = await api('POST', '/api/cudy/session/' + PORTAL.session_token + '/complete');
+                        const payload = done && done.data ? done.data : {};
+                        if (payload.next_action === 'redirect_gateway' && payload.gateway_auth_url) {
+                            goToGateway(payload.gateway_auth_url);
+                            return;
+                        }
                     } catch (e) { /* ignore */ }
                     hideOverlay();
                     setBusy(els.voucherSubmit, false);

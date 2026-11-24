@@ -10,6 +10,8 @@ class CudyRouterDriver implements RouterIntegrationInterface
 {
     public function __construct(
         private CudyProtocolAdapter $protocol,
+        private CudyResponseBuilder $responses,
+        private CudyCoAService $coa,
         private CudyIntegrationLogger $logger,
     ) {}
 
@@ -24,8 +26,9 @@ class CudyRouterDriver implements RouterIntegrationInterface
             'external_portal_entry',
             'captive_session',
             'manual_uam_profile',
-            // Provisional — listed for operators, not claimed as verified:
-            'radius_auth_pending_verification',
+            'coovachilli_uam_logon',
+            'radius_access_accept_server',
+            // Pending hardware verification:
             'coa_disconnect_pending_verification',
         ];
     }
@@ -44,24 +47,35 @@ class CudyRouterDriver implements RouterIntegrationInterface
             return null;
         }
 
-        $mode = (string) config('cudy.authorization_mode', 'none');
+        $mode = (string) config('cudy.authorization_mode', 'uam_logon');
+
+        if ($mode === 'uam_logon') {
+            // Prefer an already-built complete() URL path; payment poll uses complete().
+            return null;
+        }
 
         if ($mode !== 'http') {
+            return null;
+        }
+
+        $template = trim((string) config('cudy.authorize_url_template', ''));
+
+        if ($template === '') {
             return null;
         }
 
         $uamIp = $session->gw_address ?: $session->networkDevice->lan_ip;
         $uamPort = $session->gw_port ?: (int) config('cudy.uam_port', 3990);
 
-        return $this->protocol->buildAuthorizeUrl([
-            'uam_ip' => $uamIp,
-            'uam_port' => (string) $uamPort,
-            'mac' => $session->client_mac,
-            'ip' => $session->client_ip,
-            'token' => $session->token,
-            'username' => $session->token,
-            'password' => $session->token,
-            'orig_url' => $session->requested_url,
+        return strtr($template, [
+            '{uam_ip}' => rawurlencode((string) $uamIp),
+            '{uam_port}' => rawurlencode((string) $uamPort),
+            '{mac}' => rawurlencode((string) $session->client_mac),
+            '{ip}' => rawurlencode((string) $session->client_ip),
+            '{token}' => rawurlencode((string) $session->token),
+            '{username}' => rawurlencode((string) ($session->mikrotik_username ?: $session->token)),
+            '{password}' => rawurlencode((string) $session->token),
+            '{orig_url}' => rawurlencode((string) $session->requested_url),
         ]);
     }
 
@@ -78,52 +92,14 @@ class CudyRouterDriver implements RouterIntegrationInterface
             ];
         }
 
-        // CoA is documented as a Manual-profile setting (port 3799) by third-
-        // party Cudy Manual guides, but AP1300 Outdoor acceptance of inbound
-        // Disconnect-Request is unverified. Never report success without proof.
-        if (! (bool) config('cudy.coa_enabled', false)) {
-            $this->logger->info('cudy.revoke.skipped_unverified_coa', [
-                'captive_session_id' => $session->id,
-                'router_id' => $router->id,
-            ]);
-
-            return [
-                'gateway_type' => NetworkDevice::GATEWAY_CUDY,
-                'revoked' => false,
-                'reason' => 'coa_not_verified',
-                'message' => 'Session expired in WaiFai. Live disconnect via RADIUS CoA is disabled until hardware verification (CUDY_COA_ENABLED).',
-            ];
-        }
-
-        $host = $session->gw_address ?: $router->lan_ip;
-        $port = (int) config('cudy.coa_port', 3799);
-
-        if (blank($host)) {
-            return [
-                'gateway_type' => NetworkDevice::GATEWAY_CUDY,
-                'revoked' => false,
-                'reason' => 'missing_gateway_address',
-            ];
-        }
-
-        // Placeholder probe only — real CoA is UDP RADIUS, not HTTP.
-        // Kept behind the feature flag so operators can experiment safely.
-        $this->logger->warning('cudy.revoke.coa_flag_enabled_but_udp_not_implemented', [
-            'captive_session_id' => $session->id,
-            'router_id' => $router->id,
-            'host' => $host,
-            'port' => $port,
-        ]);
+        $result = $this->coa->disconnect($session);
 
         return [
             'gateway_type' => NetworkDevice::GATEWAY_CUDY,
-            'revoked' => false,
-            'reason' => 'coa_udp_not_implemented',
-            'message' => 'CUDY_COA_ENABLED is true, but UDP RADIUS CoA has not been implemented pending hardware packet captures.',
-            'result' => [
-                'host' => $host,
-                'port' => $port,
-            ],
+            'revoked' => $result['revoked'],
+            'reason' => $result['reason'],
+            'message' => $result['detail']['message'] ?? 'Session expired in WaiFai. Live CoA disconnect is not claimed without hardware verification.',
+            'result' => $result,
         ];
     }
 

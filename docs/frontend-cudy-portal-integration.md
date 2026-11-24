@@ -18,13 +18,17 @@ What the **operator dashboard frontend** needs is only:
 
 ```text
 Cudy AP
-  → GET /api/cudy/portal/{portal_key}
+  → GET /api/cudy/portal/{portal_key}   ← UAM Server (not /connect)
   → 302 https://api.waifai.co.tz/connect?subdomain=…&session=…&router=…
   → backend /connect (pay / voucher / offer)
   → CaptiveSession authenticated (same as other gateways)
+  → POST /api/cudy/session/{token}/complete
+  → 302 http://{uamip}:{uamport}/logon?username=…&response=…  (CHAP)
+  → Cudy RADIUS Access-Request → cudy:radius-serve → Access-Accept
+  → internet
 ```
 
-No dashboard UI is required for that path. After hardware verification, device authorize is controlled by backend `CUDY_AUTHORIZATION_MODE`, not by a custom portal frontend.
+No dashboard UI is required for that path. Device authorize is controlled by backend `CUDY_AUTHORIZATION_MODE=uam_logon` plus a reachable RADIUS listener — not by a custom portal SPA.
 
 ---
 

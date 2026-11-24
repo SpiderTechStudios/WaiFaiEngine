@@ -14,19 +14,12 @@ class CudySessionService
 {
     public function __construct(
         private CaptiveSessionService $captiveSessions,
+        private CudyResponseBuilder $responses,
         private CudyIntegrationLogger $logger,
     ) {}
 
     /**
-     * @param  array{
-     *     client_mac: string,
-     *     client_ip: ?string,
-     *     uam_ip: ?string,
-     *     uam_port: ?int,
-     *     ssid: ?string,
-     *     orig_url: ?string,
-     *     session_id: ?string
-     * }  $client
+     * @param  array<string, mixed>  $client
      */
     public function openPortalSession(NetworkDevice $router, array $client): CaptiveSession
     {
@@ -40,12 +33,12 @@ class CudySessionService
             'url' => $client['orig_url'] ?? null,
         ]);
 
-        // Preserve the device-side session challenge/id when supplied, without
-        // inventing a new column — mikrotik_username is MikroTik-only, so we
-        // stash Cudy sessionid in router_active_id (generic opaque id).
+        $challenge = $client['challenge'] ?? $client['session_id'] ?? null;
+        $this->responses->rememberChallenge($session, is_string($challenge) ? $challenge : null);
+
         if (filled($client['session_id'] ?? null) && blank($session->router_active_id)) {
             $session->forceFill([
-                'router_active_id' => mb_substr((string) $client['session_id'], 0, 100),
+                'router_active_id' => mb_substr((string) $client['session_id'], 0, 64),
             ])->save();
         }
 
@@ -54,6 +47,8 @@ class CudySessionService
             'captive_session_id' => $session->id,
             'client_mac' => $session->client_mac,
             'status' => $session->status,
+            'res' => $client['res'] ?? null,
+            'has_challenge' => filled($challenge),
         ]);
 
         return $session;

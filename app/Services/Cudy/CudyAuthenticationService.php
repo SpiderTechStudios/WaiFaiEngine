@@ -3,7 +3,9 @@
 namespace App\Services\Cudy;
 
 use App\Models\CaptiveSession;
+use App\Models\NetworkDevice;
 use App\Services\CaptiveSessionService;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -11,21 +13,22 @@ use Illuminate\Validation\ValidationException;
  * Completes Cudy authorization only after shared payment / voucher flows have
  * already produced an authenticated CaptiveSession + AccessGrant.
  *
- * Payment and voucher validation stay in PortalController / PaymentService /
- * VoucherService — this class never re-implements them.
+ * Authorization modes (config cudy.authorization_mode):
+ * - uam_logon: redirect browser to CoovaChilli /logon (requires RADIUS Accept)
+ * - http: custom authorize_url_template
+ * - radius: wait for device-driven RADIUS only (no browser logon)
+ * - none: record only
  */
 class CudyAuthenticationService
 {
     public function __construct(
         private CaptiveSessionService $captiveSessions,
         private CudySessionService $cudySessions,
+        private CudyResponseBuilder $responses,
         private CudyIntegrationLogger $logger,
     ) {}
 
     /**
-     * Idempotent post-payment step: confirm the captive session is paid and
-     * return the next browser action for the Cudy client.
-     *
      * @return array{
      *     status: string,
      *     next_action: string,
@@ -69,22 +72,21 @@ class CudyAuthenticationService
 
             $grant = $session->accessGrant;
 
-            // Only sessions that shared services already authenticated (paid /
-            // voucher / offer) reach STATUS_AUTHENTICATED with a usable grant.
             if (! $grant || ! $grant->isUsable()) {
                 throw ValidationException::withMessages([
                     'session' => ['No usable access grant is attached to this session.'],
                 ]);
             }
 
-            $mode = (string) config('cudy.authorization_mode', 'none');
+            $mode = (string) config('cudy.authorization_mode', 'uam_logon');
+
+            if ($mode === 'uam_logon') {
+                return $this->completeUamLogon($session);
+            }
+
             $gatewayUrl = $this->captiveSessions->gatewayAuthRedirectUrl($session);
 
             if ($mode === 'http' && filled($gatewayUrl)) {
-                $this->logger->info('cudy.auth.http_redirect', [
-                    'captive_session_id' => $session->id,
-                ]);
-
                 return $this->response(
                     session: $session,
                     status: 'authorization_pending',
@@ -95,31 +97,72 @@ class CudyAuthenticationService
             }
 
             if ($mode === 'radius') {
-                $this->logger->info('cudy.auth.radius_recorded', [
-                    'captive_session_id' => $session->id,
-                ]);
-
                 return $this->response(
                     session: $session,
                     status: 'authorization_pending',
                     nextAction: 'await_radius',
-                    message: 'Session is recorded as paid. Device internet access depends on a verified RADIUS Access-Accept path (pending hardware verification).',
+                    message: 'Session is paid. Waiting for RADIUS Access-Request/Accept from the Cudy (start cudy:radius-serve).',
                 );
             }
-
-            $this->logger->info('cudy.auth.recorded_only', [
-                'captive_session_id' => $session->id,
-                'mode' => $mode,
-            ]);
 
             return $this->response(
                 session: $session,
                 status: 'authenticated_recorded',
                 nextAction: 'show_success',
-                message: 'WaiFai recorded the authenticated session. Device-side authorization is not enabled until Cudy protocol verification sets CUDY_AUTHORIZATION_MODE.',
+                message: 'WaiFai recorded the authenticated session. Device-side authorization is disabled (CUDY_AUTHORIZATION_MODE=none).',
                 gatewayAuthUrl: $gatewayUrl,
             );
         });
+    }
+
+    private function completeUamLogon(CaptiveSession $session): array
+    {
+        $secret = $this->uamSecret($session->networkDevice);
+
+        if ($secret === null) {
+            return $this->response(
+                session: $session,
+                status: 'authorization_pending',
+                nextAction: 'show_success',
+                message: 'Paid, but UAM/RADIUS secret is missing on the Cudy router record. Open router setup and re-save.',
+            );
+        }
+
+        $url = $this->responses->provisionAndBuildLogonUrl($session->fresh(), $secret);
+
+        if (blank($url)) {
+            return $this->response(
+                session: $session,
+                status: 'authorization_pending',
+                nextAction: 'show_success',
+                message: 'Paid, but the CoovaChilli /logon URL could not be built (missing uamip or challenge). Capture the first Cudy redirect query string.',
+            );
+        }
+
+        $this->logger->info('cudy.auth.uam_logon', [
+            'captive_session_id' => $session->id,
+        ]);
+
+        return $this->response(
+            session: $session->fresh(),
+            status: 'authorization_pending',
+            nextAction: 'redirect_gateway',
+            message: 'Redirect the client to the Cudy UAM /logon URL. RADIUS Access-Accept must succeed for internet access.',
+            gatewayAuthUrl: $url,
+        );
+    }
+
+    private function uamSecret(?NetworkDevice $router): ?string
+    {
+        if (! $router || blank($router->callback_secret)) {
+            return null;
+        }
+
+        try {
+            return Crypt::decryptString((string) $router->callback_secret);
+        } catch (\Throwable) {
+            return null;
+        }
     }
 
     /**

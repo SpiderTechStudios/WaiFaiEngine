@@ -7,24 +7,15 @@ use Illuminate\Validation\ValidationException;
 class CudyRequestValidator
 {
     /**
-     * @param  array{
-     *     client_mac: ?string,
-     *     client_ip: ?string,
-     *     ap_mac: ?string,
-     *     nas_id: ?string,
-     *     session_id: ?string,
-     *     uam_ip: ?string,
-     *     uam_port: ?int,
-     *     ssid: ?string,
-     *     orig_url: ?string,
-     *     login_url: ?string
-     * }  $parsed
+     * @param  array<string, mixed>  $parsed
      * @return array{
      *     client_mac: string,
      *     client_ip: ?string,
      *     ap_mac: ?string,
      *     nas_id: ?string,
      *     session_id: ?string,
+     *     challenge: ?string,
+     *     res: ?string,
      *     uam_ip: ?string,
      *     uam_port: ?int,
      *     ssid: ?string,
@@ -59,12 +50,21 @@ class CudyRequestValidator
             }
         }
 
+        $challenge = $this->nullableString($parsed['challenge'] ?? null, 128);
+        if ($challenge !== null && ! preg_match('/^[a-fA-F0-9]+$/', $challenge)) {
+            throw ValidationException::withMessages([
+                'challenge' => ['The UAM challenge is invalid.'],
+            ]);
+        }
+
         return [
             'client_mac' => $mac,
             'client_ip' => $ip,
             'ap_mac' => $apMac,
             'nas_id' => $this->nullableString($parsed['nas_id'] ?? null, 100),
             'session_id' => $this->nullableString($parsed['session_id'] ?? null, 128),
+            'challenge' => $challenge !== null ? strtolower($challenge) : null,
+            'res' => $this->nullableString($parsed['res'] ?? null, 32),
             'uam_ip' => $uamIp,
             'uam_port' => $parsed['uam_port'] ?? null,
             'ssid' => $this->nullableString($parsed['ssid'] ?? null, 255),

@@ -1,228 +1,239 @@
 # Cudy AP1300 Outdoor integration
 
-Date: 23 Nov 2026. Target hardware: **Cudy AP1300 Outdoor 1.0**, recommended firmware **2.4.4** (or later official release after verification).
+## Device under test (operator-reported)
 
-This document describes the WaiFai Engine integration for Cudy as an **independent** gateway vendor alongside MikroTik, Ruijie/WiFiDog, Wavlink, and Omada. Existing live devices are unchanged.
-
----
-
-## Architecture
-
-```
-Cudy AP1300 Outdoor
-        |
-        | External Portal / Manual UAM redirect
-        v
-GET /api/cudy/portal/{portal_key}
-        |
-        | CaptiveSessionService.resolveOrCreate
-        v
-GET /connect?subdomain=&session=&router=
-        |
-        | Existing portal payments / vouchers / offers
-        v
-CaptiveSession STATUS_AUTHENTICATED + AccessGrant + NetworkSession
-        |
-        | CudyAuthenticationService.complete (idempotent)
-        v
-Device-side authorize (PENDING HARDWARE VERIFICATION)
-```
-
-Vendor isolation:
-
-| Layer | Location |
-| ----- | -------- |
-| Contract | `app/Contracts/RouterIntegrationInterface.php` |
-| Driver | `app/Services/Cudy/CudyRouterDriver.php` |
-| Protocol boundary | `app/Services/Cudy/CudyProtocolAdapter.php` |
-| Validation | `app/Services/Cudy/CudyRequestValidator.php` |
-| Sessions | `app/Services/Cudy/CudySessionService.php` |
-| Auth completion | `app/Services/Cudy/CudyAuthenticationService.php` |
-| Logging | `app/Services/Cudy/CudyIntegrationLogger.php` → `storage/logs/cudy.log` |
-| HTTP | `app/Http/Controllers/Api/Cudy/CudyPortalController.php` |
-| Routes | `routes/Api/cudy.php` |
-| Config | `config/cudy.php` |
-
-Shared (reused, not duplicated): `CaptiveSessionService`, `PaymentService`, `VoucherService`, `NetworkSessionService`, `AccessExpiryService`, `/connect` portal UI.
-
-`gateway_type` value: **`cudy`**.
+| Item | Value | Status |
+|------|--------|--------|
+| Hardware | AP1300 Outdoor V1.0 | **VERIFIED** (operator) |
+| Firmware | `2.4.4-20250808-09` | **VERIFIED** (operator) |
+| Auth type | External Portal Server | **VERIFIED** (operator UI) |
+| Profile | Manual | **VERIFIED** (operator UI) |
+| Current mode | Wireless Access Point | **VERIFIED** (operator) — see topology risk |
+| Upstream LAN | `192.168.1.0/24`, GW `192.168.1.1` | **VERIFIED** (operator) |
 
 ---
 
-## Integration flow
+## Existing WaiFai architecture (reused)
 
-1. Operator registers a router with `gateway_type=cudy` via `POST /api/v1/routers`.
-2. WaiFai stores `portal_key`, encrypted RADIUS/UAM secret (`callback_secret`), NAS id (`gateway_id`), LAN IP, model, firmware.
-3. On the AP, enable Captive Portal → Manual / External Portal Server.
-4. Set UAM / External Portal URL to:
-   `https://api.waifai.co.tz/api/cudy/portal/{portal_key}`
-5. Add `api.waifai.co.tz` to UAM Allowed / UAM Domain (and payment provider hosts).
-6. Client connects → AP redirects browser to WaiFai → `/connect` → pay or voucher.
-7. Shared services authenticate the `CaptiveSession`.
-8. Optional: `POST /api/cudy/session/{token}/complete` returns the next device action.
+| Concern | Existing component |
+|---------|-------------------|
+| MikroTik | `MikroTikService`, `/api/mikrotik/*`, `/gateway/mikrotik/{token}` |
+| WiFiDog | `WiFiDogService`, `/api/wifidog/*` |
+| Shared captive | `CaptiveSessionService`, `/connect` |
+| Payments / vouchers / offers | `PortalController`, `PaymentService`, `VoucherService` |
+| Session expiry | `AccessExpiryService`, `access:expire`, `GatewayAccessRevoker` |
 
----
-
-## Configuration
-
-Environment (see `.env.example`):
-
-| Variable | Default | Meaning |
-| -------- | ------- | ------- |
-| `CUDY_ENABLED` | `true` | Master switch |
-| `CUDY_RECOMMENDED_FIRMWARE` | `2.4.4` | Operator guidance |
-| `CUDY_PROTOCOL_VERSION` | `manual-uam-provisional` | Adapter label |
-| `CUDY_AUTHORIZATION_MODE` | `none` | `none` \| `radius` \| `http` |
-| `CUDY_COA_ENABLED` | `false` | Must stay false until CoA is proven |
-| `CUDY_COA_PORT` | `3799` | Device Manual-profile CoA port (docs/guides) |
-| `CUDY_UAM_PORT` | `3990` | Provisional default UAM port |
-| `CUDY_AUTHORIZE_URL_TEMPLATE` | empty | Only for `authorization_mode=http` |
-| `CUDY_QUERY_ALIASES` | JSON optional | Override provisional query aliases |
-
-Secrets are never hardcoded. Per-device RADIUS/UAM secret is generated into `network_devices.callback_secret` (encrypted).
+Cudy adds a vendor branch; it does **not** replace MikroTik or WiFiDog.
 
 ---
 
-## API endpoints
+## Actual protocol identified
 
-| Method | Path | Auth | Purpose |
-| ------ | ---- | ---- | ------- |
-| GET/POST | `/api/cudy/portal/{portal_key}` | Public (throttled) | Device portal entry → `/connect` |
-| GET | `/api/cudy/login` | Public | Lab entry with `router` + `key` |
-| GET | `/api/cudy/session/{token}` | Public | Session status |
-| POST | `/api/cudy/session/{token}/complete` | Public | Idempotent post-payment next action |
-| GET/POST | `/api/cudy/ping` | Portal key | Heartbeat |
-| GET | `/api/cudy/diagnostics` | Portal key | Health + capabilities |
-| POST | `/api/v1/routers` | Sanctum | Register `gateway_type=cudy` |
-| GET | `/api/v1/routers/{id}/setup` | Sanctum | Paste-ready Manual profile steps |
-| POST | `/api/v1/routers/{id}/test` | Sanctum | TCP reachability (not protocol proof) |
+### VERIFIED (documentation / third-party Manual deployments)
+
+| Finding | Source |
+|---------|--------|
+| Manual profile field set matches CoovaChilli (UAM Server, UAM Secret, RADIUS, CoA 3799, UAM Allowed/Domain) | [Cudy coovachilli emulator](https://support.cudy.com/emulator/WR11000/cgi-bin/luci/admin/services/coovachilli), Powerlynx Cudy guide, WiFi SYSTEM Cudy guide |
+| Unauthenticated clients are redirected to the UAM Server with chilli-style query params (`res`, `uamip`, `uamport`, `challenge`, `mac`, `ip`, `nasid`, `sessionid`, `userurl`, …) | CoovaChilli `hotspotlogin.cgi` |
+| After splash auth, browser is sent to `http://{uamip}:{uamport}/logon?username=…&response=…` (CHAP) or `&password=…` (PAP) | CoovaChilli `hotspotlogin.cgi` |
+| CHAP: `newchal = MD5(challenge_bin \|\| uamsecret)`; `response = MD5("\0" \|\| password \|\| newchal)` | CoovaChilli `hotspotlogin.cgi` |
+| Device then sends RADIUS Access-Request; internet requires Access-Accept | CoovaChilli behaviour; Powerlynx/WiFi SYSTEM require RADIUS Server 1/2 |
+| Official Cudy captive-portal note: available when working in **Wireless Router** mode | [docs.cudy.com captive portal](https://docs.cudy.com/user_guide/wireless_router/captive_portal/) |
+
+### IMPLEMENTED BUT NOT HARDWARE VERIFIED
+
+| Item | Implementation |
+|------|----------------|
+| Portal entry `/api/cudy/portal/{portal_key}` | Parses chilli aliases → `CaptiveSession` → `/connect` |
+| Post-pay UAM logon URL | `CudyUamCrypto` + `CudyResponseBuilder` |
+| RADIUS Access-Accept listener | `php artisan cudy:radius-serve` (`CudyRadiusService`) |
+| Shared `/connect` Cudy branch | Calls `/complete` then redirects to `/logon` when URL present |
+| CoA disconnect | Explicitly **not** claimed (`CUDY_COA_ENABLED=false`) |
+
+### NOT SUPPORTED / REQUIRES FURTHER INVESTIGATION
+
+| Item | Notes |
+|------|-------|
+| Exact AP1300 Outdoor 2.4.4 redirect query string | Capture required |
+| AP-mode captive portal isolation on `192.168.1.0/24` | Likely insufficient; prefer Wi‑Fi Router mode |
+| CoA Disconnect-Request acceptance | Port exists; behaviour unknown |
+| RADIUS accounting / interim-update | Not implemented |
+| Guest VLAN auto-config | Not performed (no production network changes) |
 
 ---
 
-## Device registration
+## Authentication flow
 
-```json
-POST /api/v1/routers
-{
-  "gateway_type": "cudy",
-  "name": "Yard AP1300",
-  "lan_ip": "192.168.10.1",
-  "model": "AP1300 Outdoor",
-  "firmware": "2.4.4",
-  "gateway_id": "cudy-yard-1"
-}
+```text
+Phone joins Cudy SSID
+        │
+        ▼
+Cudy (Manual/CoovaChilli) redirects browser
+        │
+        ▼
+GET https://api.waifai.co.tz/api/cudy/portal/{portal_key}
+    ?res=notyet&uamip=…&uamport=3990&challenge=…&mac=…&ip=…&nasid=…&userurl=…
+        │
+        ▼
+CaptiveSession (pending) + 302 /connect?subdomain&session&router
+        │
+        ▼
+Customer pays / voucher / offer  (existing portal APIs)
+        │
+        ▼
+POST /api/cudy/session/{token}/complete
+        │
+        ▼
+302 http://{uamip}:{uamport}/logon?username=wf…&response=…
+        │
+        ▼
+Cudy → RADIUS Access-Request → WaiFai cudy:radius-serve → Access-Accept
+        │
+        ▼
+Internet (Session-Timeout from AccessGrant)
 ```
 
-Then `GET /api/v1/routers/{id}/setup` for UAM URL, NAS ID, and RADIUS secret.
+---
+
+## Exact Cudy dashboard values (WaiFai)
+
+After `POST /api/v1/routers` with `gateway_type=cudy`, open `GET /api/v1/routers/{id}/setup`.
+
+| Cudy field | WaiFai value |
+|------------|--------------|
+| Profile | `Manual` |
+| Captive Portal URL | `https://api.waifai.co.tz/connect?subdomain={subdomain}` (optional) |
+| **UAM Server** | `https://api.waifai.co.tz/api/cudy/portal/{portal_key}` |
+| **UAM Secret** | setup `radius_secret` / `callback_secret` |
+| **RADIUS Server 1** | Host reachable from Cudy running `cudy:radius-serve` (UDP 1812) |
+| RADIUS Server 2 | optional |
+| **RADIUS Secret** | same as UAM Secret (unless you split later) |
+| **RADIUS NAS ID** | router `gateway_id` |
+| Preferred DNS | `8.8.8.8` |
+| Alternate DNS | `1.1.1.1` |
+| Lease Time | `3600` (device hint; grant still owns package time) |
+| CoA Port | `3799` |
+| UAM Allowed | `api.waifai.co.tz` (+ payment provider hosts you actually use) |
+| UAM Domain | same |
+
+`/connect` alone is **not** the UAM Server. UAM Server must be `/api/cudy/portal/{portal_key}`.
 
 ---
 
-## Authentication lifecycle
+## Network / VLAN topology
 
-Mapped onto existing captive statuses:
+### Current site (as reported)
 
-| Business state | WaiFai state |
-| -------------- | ------------ |
-| CONNECTED_UNAUTHENTICATED | Client on AP, no session |
-| PORTAL_OPENED | `CaptiveSession` pending |
-| PAYMENT_PENDING | Portal payment created |
-| PAYMENT_CONFIRMED | Payment paid / voucher redeemed |
-| AUTHORIZATION_PENDING | Session authenticated; device authorize pending mode |
-| AUTHENTICATED / SESSION_ACTIVE | Usable `AccessGrant` + active `NetworkSession` |
-| SESSION_EXPIRED / ACCESS_REVOKED | Grant expired; captive `expired` |
+```text
+Internet → ISP router 192.168.1.1/24
+              │
+              ├─ existing LAN clients (e.g. 192.168.1.137)
+              └─ Cudy AP1300 (Access Point mode) → Wi‑Fi clients on same 192.168.1.0/24
+```
 
-Failed or cancelled payments never call device authorize. Duplicate `/complete` calls are idempotent.
+### Risk
+
+In AP mode on the same flat LAN:
+
+- DHCP is usually the ISP router.
+- Without portal ownership of DHCP/NAT, unauthenticated clients may already have internet.
+- Cudy official captive-portal docs assume **Wireless Router** mode.
+
+### Recommended lab topology for WaiFai Manual
+
+```text
+Internet → ISP router
+              │
+              └─ Cudy WAN (Wi‑Fi Router mode)
+                    │ Local Network e.g. 10.20.0.1/24 (device default / operator choice)
+                    └─ Wi‑Fi clients (portal enforced)
+```
+
+Do **not** blindly set `10.1.30.0/24`. Use the Cudy Local Network field only when the Cudy is the DHCP gateway for guests. No production VLAN changes are automated by WaiFai.
 
 ---
 
-## Session management
+## Environment variables
 
-- Create / reuse: `CaptiveSessionService::resolveOrCreate`
-- Duration: package / grant expiry (not the device lease alone)
-- Expire: existing `access:expire` cron + `AccessExpiryService`
-- Revoke: `GatewayAccessRevoker` → `CudyRouterDriver::revoke`
+See `.env.example` (`CUDY_*`). Important:
 
-**Important:** until CoA is verified, revoke marks access expired in WaiFai and returns `revoked: false` with `reason: coa_not_verified`. It does **not** claim the client was disconnected on the AP.
+| Env | Purpose |
+|-----|---------|
+| `CUDY_AUTHORIZATION_MODE=uam_logon` | Build chilli `/logon` after payment |
+| `CUDY_RADIUS_SERVER_ENABLED=true` | Allow `php artisan cudy:radius-serve` |
+| `CUDY_PROTOCOL_VERIFIED=false` | Flip only after hardware success |
+| `CUDY_COA_ENABLED=false` | Keep false until CoA capture |
+
+---
+
+## Hardware-in-the-loop procedure
+
+1. Prefer switch Cudy to **Wi‑Fi Router** for the first successful test.
+2. Register router in WaiFai (`gateway_type=cudy`), copy setup values.
+3. Fill Manual profile fields as in the table above.
+4. On the API host: set `CUDY_RADIUS_SERVER_ENABLED=true`, open UDP **1812**, run `php artisan cudy:radius-serve`.
+5. Phone joins SSID → capture full redirect URL (DevTools / proxy). Save query keys.
+6. Confirm landing on `/connect`.
+7. Pay or redeem voucher.
+8. Confirm browser hits `http://{uamip}:3990/logon?...`.
+9. Confirm RADIUS listener logs Access-Accept.
+10. Confirm internet works; note lease vs package expiry.
+11. Expire grant (`access:expire`) — expect WaiFai session expired; **do not** claim live CoA disconnect until tested.
+12. If redirect params differ, set `CUDY_QUERY_ALIASES` JSON and retest.
+13. Only then set `CUDY_PROTOCOL_VERIFIED=true`.
+
+### Capture checklist (paste into ticket)
+
+```text
+[ ] Full UAM redirect URL
+[ ] RADIUS Access-Request attributes (User-Name, NAS-Identifier, Calling-Station-Id)
+[ ] /logon success (res=success) or failure
+[ ] Internet after Accept
+[ ] Behaviour on package expiry
+[ ] CoA Disconnect-Request result (if tested)
+```
 
 ---
 
 ## Security
 
-- Portal key scopes the device; unknown keys → 404.
-- MAC / IP validated; dangerous redirect schemes rejected.
-- Secrets hashed in logs (`cudy` channel).
-- Rate limits on all public Cudy routes.
-- HTTPS required in production for UAM Server URL.
-- Unauthenticated redirect to `/connect` alone never grants internet; the AP must still authorize via a verified mechanism.
+- Portal key scopes entry; secrets encrypted in `callback_secret`.
+- Secrets hashed in `storage/logs/cudy.log`.
+- Payment remains authoritative; browser params never prove payment.
+- Rate limits on `/api/cudy/*`.
+- HTTPS for UAM Server URL in production.
 
 ---
 
-## Firmware requirements
+## Known limitations
 
-- Product: AP1300 Outdoor 1.0
-- Prefer firmware **2.4.4** (release notes: captive portal with local authentication / customizable portal; multi-SSID; AP Controller).
-- Product page lists Captive Portal Authentication: No Authentication, Local Password, **External Portal Server**.
-- Manual profile on Cudy Wireless Router family uses UAM Server + RADIUS + CoA Port (third-party Manual guides). Standalone AP1300 Outdoor UI labels must be confirmed on the unit.
-
----
-
-## Known protocol limitations
-
-1. Cudy does **not** publish AP1300 Outdoor external-portal query parameter names in public docs.
-2. Presence of a CoA Port setting does **not** prove the AP accepts Disconnect-Request from WaiFai.
-3. Default `CUDY_AUTHORIZATION_MODE=none` records paid sessions in WaiFai only.
-4. No Redis/RabbitMQ/RADIUS daemon was added to this Laravel app.
-5. Query aliases in `config/cudy.php` are **provisional CoovaChilli-style** names used by Manual UAM deployments elsewhere — not AP1300 proof.
+1. Integration is **not** fully operational until hardware steps 5–10 succeed.
+2. AP mode on flat `192.168.1.0/24` is a likely blocker.
+3. CoA disconnect is intentionally not claimed.
+4. RADIUS accounting is not implemented.
+5. MikroTik/WiFiDog paths are unchanged and must stay green in CI.
 
 ---
 
-## PENDING HARDWARE VERIFICATION
+## Troubleshooting
 
-Everything below must be confirmed on the physical AP1300 Outdoor before declaring the integration fully operational.
-
-### Capture checklist
-
-1. [ ] Flash / confirm firmware version (aim 2.4.4+).
-2. [ ] Set operation mode that actually runs captive portal (Wireless Router vs AP-only vs controller).
-3. [ ] Configure External Portal / Manual UAM URL to `/api/cudy/portal/{portal_key}`.
-4. [ ] Connect a phone and capture the **full redirect URL** (all query keys/values).
-5. [ ] Map captured keys into `CUDY_QUERY_ALIASES` if they differ from defaults.
-6. [ ] Confirm unauthenticated clients can reach `api.waifai.co.tz` (and payment hosts).
-7. [ ] Complete a real payment and a voucher redeem.
-8. [ ] Determine how the AP grants internet after splash:
-   - [ ] RADIUS Access-Accept only?
-   - [ ] HTTP redirect to a login/authorize URL?
-   - [ ] Local password / other?
-9. [ ] If RADIUS: document server IP path, secret, NAS ID, attributes (Session-Timeout, Filter-Id, etc.).
-10. [ ] If HTTP authorize: set `CUDY_AUTHORIZATION_MODE=http` and `CUDY_AUTHORIZE_URL_TEMPLATE`.
-11. [ ] Test session lease / timeout behaviour vs AccessGrant expiry.
-12. [ ] Test disconnect: does CoA Disconnect-Request on port 3799 work? Packet capture required.
-13. [ ] Only then set `CUDY_COA_ENABLED=true` and implement UDP CoA (currently intentionally not claimed).
-14. [ ] Load test 50–100 concurrent clients.
-15. [ ] Confirm MikroTik / WiFiDog sites still work after deploy.
-
-### Explicitly unverified
-
-| Item | Status |
-| ---- | ------ |
-| Redirect query parameter names | Provisional aliases only |
-| Authorize / login URL format | Unknown — template empty |
-| RADIUS attribute set | Unknown |
-| CoA Disconnect-Request acceptance | Unknown — disabled |
-| Bandwidth CoA / dynamic policy | Unknown |
-| AP-mode behind ISP router without Cudy portal controller | Likely unsupported for captive portal |
+| Symptom | Check |
+|---------|--------|
+| No redirect to WaiFai | Mode, Captive Portal enabled, UAM Server URL, UAM Allowed |
+| Portal opens but no internet after pay | RADIUS Server 1 reachability, `cudy:radius-serve`, secret/NAS ID match, challenge present |
+| `/logon` 404 | Wrong `uamip`/`uamport` (use values from redirect) |
+| Clients online without portal | Still in AP mode / no isolation |
+| MikroTik/WiFiDog broken | Should not happen — run regression tests |
 
 ---
 
-## Exact steps when the AP1300 Outdoor arrives
+## Production deployment checklist
 
-1. Register the device in WaiFai (`gateway_type=cudy`) and open `/setup`.
-2. Configure the AP portal URL to the printed UAM Server URL.
-3. Capture the first client redirect with browser DevTools or a MITM on a test SSID.
-4. Update `CUDY_QUERY_ALIASES` if needed; redeploy.
-5. Complete payment end-to-end; confirm `/api/cudy/session/{token}` shows authenticated.
-6. Choose and verify `CUDY_AUTHORIZATION_MODE` (`radius` or `http`).
-7. Prove (or disprove) CoA with a packet capture; keep `CUDY_COA_ENABLED=false` until proven.
-8. Document the verified wire format in this file and flip `protocol_verified` notes to true.
-
-**Do not claim production readiness until steps 3–7 succeed on hardware.**
+- [ ] Wi‑Fi Router mode (or proven AP portal isolation)
+- [ ] Manual profile values from setup
+- [ ] UDP 1812 reachable from Cudy
+- [ ] `cudy:radius-serve` supervised (systemd)
+- [ ] Payment domains in UAM Allowed
+- [ ] End-to-end pay + browse test
+- [ ] `CUDY_PROTOCOL_VERIFIED=true` only after success
+- [ ] MikroTik/WiFiDog smoke test on same release

@@ -34,8 +34,10 @@ class CudyIntegrationTest extends TestCase
             'captive.force_backend_portal' => true,
             'captive.portal_connect_path' => '/connect',
             'cudy.enabled' => true,
-            'cudy.authorization_mode' => 'none',
+            'cudy.authorization_mode' => 'uam_logon',
             'cudy.coa_enabled' => false,
+            'cudy.radius_server_enabled' => false,
+            'cudy.protocol_verified' => false,
         ]);
 
         $this->owner = $this->createUser();
@@ -153,16 +155,60 @@ class CudyIntegrationTest extends TestCase
 
         $authenticated = $this->authenticateSession($pending);
 
+        // Without a chilli challenge/uamip capture, logon URL cannot be built yet.
         $this->postJson('/api/cudy/session/'.$authenticated->token.'/complete')
             ->assertOk()
-            ->assertJsonPath('data.status', 'authenticated_recorded')
-            ->assertJsonPath('data.next_action', 'show_success')
-            ->assertJsonPath('data.authorization_mode', 'none');
+            ->assertJsonPath('data.status', 'authorization_pending')
+            ->assertJsonPath('data.authorization_mode', 'uam_logon');
 
-        // Duplicate completion stays idempotent.
+        // With challenge + uam context, complete returns chilli /logon redirect.
+        $authenticated->forceFill([
+            'gw_address' => '192.168.1.10',
+            'gw_port' => 3990,
+            'router_active_id' => '00112233445566778899aabbccddeeff',
+        ])->save();
+        app(\App\Services\Cudy\CudyResponseBuilder::class)
+            ->rememberChallenge($authenticated->fresh(), '00112233445566778899aabbccddeeff');
+
+        $done = $this->postJson('/api/cudy/session/'.$authenticated->token.'/complete')
+            ->assertOk()
+            ->assertJsonPath('data.next_action', 'redirect_gateway')
+            ->json('data.gateway_auth_url');
+
+        $this->assertStringStartsWith('http://192.168.1.10:3990/logon?', $done);
+        $this->assertStringContainsString('response=', $done);
+
+        // Duplicate completion stays idempotent (still redirect_gateway).
         $this->postJson('/api/cudy/session/'.$authenticated->token.'/complete')
             ->assertOk()
-            ->assertJsonPath('data.status', 'authenticated_recorded');
+            ->assertJsonPath('data.next_action', 'redirect_gateway');
+    }
+
+    public function test_portal_entry_stores_chilli_challenge_for_later_logon(): void
+    {
+        $router = $this->cudyRouter();
+
+        $response = $this->get('/api/cudy/portal/'.$router->portal_key.'?'.http_build_query([
+            'res' => 'notyet',
+            'mac' => 'AA:BB:CC:11:22:33',
+            'ip' => '192.168.1.137',
+            'uamip' => '192.168.1.10',
+            'uamport' => 3990,
+            'challenge' => '00112233445566778899aabbccddeeff',
+            'nasid' => $router->gateway_id,
+            'userurl' => 'http://example.com',
+        ]))->assertRedirect();
+
+        $location = (string) $response->headers->get('Location');
+        parse_str(parse_url($location, PHP_URL_QUERY) ?: '', $query);
+        $token = $query['session'] ?? '';
+
+        $this->assertNotSame('', $token);
+
+        $challenge = app(\App\Services\Cudy\CudyResponseBuilder::class)
+            ->challengeFor(\App\Models\CaptiveSession::query()->where('token', $token)->firstOrFail());
+
+        $this->assertSame('00112233445566778899aabbccddeeff', $challenge);
     }
 
     public function test_session_status_endpoint(): void

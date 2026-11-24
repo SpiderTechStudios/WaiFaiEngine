@@ -3,11 +3,15 @@
 namespace App\Services\Cudy;
 
 /**
- * Boundary between Cudy device redirects and WaiFai canonical fields.
+ * Boundary between Cudy Manual (CoovaChilli-style) redirects and WaiFai fields.
  *
- * IMPORTANT: Query alias defaults are provisional (CoovaChilli-style Manual
- * UAM). They are not proof of AP1300 Outdoor firmware behaviour. Hardware
- * capture must confirm or replace them via config('cudy.query_aliases').
+ * Evidence that Manual ≡ CoovaChilli field set:
+ * - Cudy emulator: /cgi-bin/luci/admin/services/coovachilli
+ * - Powerlynx + WiFi SYSTEM Manual guides (UAM Server, UAM Secret, RADIUS, CoA 3799)
+ * - CoovaChilli hotspotlogin.cgi redirect parameters
+ *
+ * HARDWARE STATUS: parameter names below are CoovaChilli-standard. Capture the
+ * first AP1300 Outdoor redirect and set CUDY_QUERY_ALIASES if firmware differs.
  */
 class CudyProtocolAdapter
 {
@@ -16,11 +20,14 @@ class CudyProtocolAdapter
     /**
      * @param  array<string, mixed>  $query
      * @return array{
+     *     res: ?string,
      *     client_mac: ?string,
      *     client_ip: ?string,
      *     ap_mac: ?string,
      *     nas_id: ?string,
      *     session_id: ?string,
+     *     challenge: ?string,
+     *     md: ?string,
      *     uam_ip: ?string,
      *     uam_port: ?int,
      *     ssid: ?string,
@@ -28,7 +35,8 @@ class CudyProtocolAdapter
      *     login_url: ?string,
      *     raw: array<string, mixed>,
      *     protocol_version: string,
-     *     verified: bool
+     *     protocol_family: string,
+     *     verified_on_hardware: bool
      * }
      */
     public function parsePortalRequest(array $query): array
@@ -36,57 +44,36 @@ class CudyProtocolAdapter
         $aliases = (array) config('cudy.query_aliases', []);
 
         $parsed = [
+            'res' => $this->first($query, $aliases['res'] ?? ['res']),
             'client_mac' => $this->first($query, $aliases['client_mac'] ?? ['mac']),
             'client_ip' => $this->first($query, $aliases['client_ip'] ?? ['ip']),
-            'ap_mac' => $this->first($query, $aliases['ap_mac'] ?? ['ap_mac']),
+            'ap_mac' => $this->first($query, $aliases['ap_mac'] ?? ['called', 'ap_mac']),
             'nas_id' => $this->first($query, $aliases['nas_id'] ?? ['nasid']),
             'session_id' => $this->first($query, $aliases['session_id'] ?? ['sessionid']),
+            'challenge' => $this->first($query, $aliases['challenge'] ?? ['challenge']),
+            'md' => $this->first($query, $aliases['md'] ?? ['md']),
             'uam_ip' => $this->first($query, $aliases['uam_ip'] ?? ['uamip']),
             'uam_port' => $this->firstInt($query, $aliases['uam_port'] ?? ['uamport']),
             'ssid' => $this->first($query, $aliases['ssid'] ?? ['ssid']),
             'orig_url' => $this->first($query, $aliases['orig_url'] ?? ['userurl', 'url']),
             'login_url' => $this->first($query, $aliases['login_url'] ?? ['login_url']),
             'raw' => $this->safeRaw($query),
-            'protocol_version' => (string) config('cudy.protocol_version', 'manual-uam-provisional'),
-            // Always false until a hardware verification run flips a config flag.
-            'verified' => false,
+            'protocol_version' => (string) config('cudy.protocol_version', 'coovachilli-manual'),
+            'protocol_family' => 'coovachilli-uam-radius',
+            'verified_on_hardware' => (bool) config('cudy.protocol_verified', false),
         ];
 
         $this->logger->info('cudy.protocol.parsed', [
+            'res' => $parsed['res'],
             'has_mac' => filled($parsed['client_mac']),
             'has_ip' => filled($parsed['client_ip']),
-            'has_nas_id' => filled($parsed['nas_id']),
+            'has_challenge' => filled($parsed['challenge']),
             'has_uam_ip' => filled($parsed['uam_ip']),
-            'protocol_version' => $parsed['protocol_version'],
+            'protocol_family' => $parsed['protocol_family'],
+            'verified_on_hardware' => $parsed['verified_on_hardware'],
         ]);
 
         return $parsed;
-    }
-
-    /**
-     * Build a device authorize URL from the configured template.
-     * Returns null when the template is empty or authorization_mode is not http.
-     *
-     * @param  array<string, string|null>  $tokens
-     */
-    public function buildAuthorizeUrl(array $tokens): ?string
-    {
-        if ((string) config('cudy.authorization_mode') !== 'http') {
-            return null;
-        }
-
-        $template = trim((string) config('cudy.authorize_url_template', ''));
-
-        if ($template === '') {
-            return null;
-        }
-
-        $replacements = [];
-        foreach ($tokens as $key => $value) {
-            $replacements['{'.$key.'}'] = rawurlencode((string) ($value ?? ''));
-        }
-
-        return strtr($template, $replacements);
     }
 
     /**
@@ -133,7 +120,7 @@ class CudyProtocolAdapter
      */
     private function safeRaw(array $query): array
     {
-        $blocked = ['password', 'passwd', 'secret', 'md', 'chap', 'challenge_response'];
+        $blocked = ['password', 'passwd', 'secret', 'uamsecret', 'chap', 'challenge_response'];
         $safe = [];
 
         foreach ($query as $key => $value) {
