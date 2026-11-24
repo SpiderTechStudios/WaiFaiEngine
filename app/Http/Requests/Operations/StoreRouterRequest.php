@@ -24,15 +24,19 @@ class StoreRouterRequest extends FormRequest
         $isMikroTik = $gatewayType === NetworkDevice::GATEWAY_MIKROTIK;
         $isRuijie = $gatewayType === NetworkDevice::GATEWAY_RUIJIE;
         $isOmada = $gatewayType === NetworkDevice::GATEWAY_OMADA;
+        $isCudy = $gatewayType === NetworkDevice::GATEWAY_CUDY;
 
         return [
             'gateway_type' => [$requiredOnCreate, 'string', Rule::in(NetworkDevice::GATEWAY_TYPES)],
             'name' => [$requiredOnCreate, 'string', 'max:255'],
             'branch_id' => ['nullable', 'integer'],
             'status' => ['nullable', 'string', 'in:active,inactive,offline'],
+            'model' => ['nullable', 'string', 'max:100'],
+            'firmware' => ['nullable', 'string', 'max:100'],
+            'mac_address' => ['nullable', 'string', 'max:32'],
 
             'lan_ip' => [
-                Rule::requiredIf(fn () => $this->isMethod('post') && ($isMikroTik || $isRuijie)),
+                Rule::requiredIf(fn () => $this->isMethod('post') && ($isMikroTik || $isRuijie || $isCudy)),
                 'nullable',
                 'ip',
             ],

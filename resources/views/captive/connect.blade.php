@@ -920,6 +920,19 @@
                             goToGateway(payment.gateway_auth_url);
                             return;
                         }
+                        // Cudy-only: shared /connect must not change MikroTik / WiFiDog /
+                        // Omada behaviour when gateway_auth_url is missing.
+                        if (PORTAL.gateway_type === 'cudy' && PORTAL.session_token) {
+                            try {
+                                await api('POST', '/api/cudy/session/' + PORTAL.session_token + '/complete');
+                            } catch (e) { /* ignore */ }
+                            setPaymentStatus(
+                                '<strong>Malipo yamefanikiwa.</strong><div>Kifurushi chako kiko tayari. Fungua kivinjari na jaribu intaneti.</div>' +
+                                (payment.reference ? '<div class="meta">Ref: ' + escapeHtml(payment.reference) + '</div>' : ''),
+                                'ok'
+                            );
+                            return;
+                        }
                         showOverlay('Malipo yamefanikiwa. Inakufungulia intaneti...');
                         return;
                     }
@@ -957,6 +970,15 @@
                 });
                 const url = result.data && result.data.captive ? result.data.captive.gateway_auth_url : null;
                 if (url) { goToGateway(url); return; }
+                if (PORTAL.gateway_type === 'cudy' && PORTAL.session_token) {
+                    try {
+                        await api('POST', '/api/cudy/session/' + PORTAL.session_token + '/complete');
+                    } catch (e) { /* ignore */ }
+                    hideOverlay();
+                    setBusy(els.voucherSubmit, false);
+                    setError(els.voucherError, 'Vocha imetumika. Fungua kivinjari na jaribu intaneti.');
+                    return;
+                }
                 hideOverlay();
                 setBusy(els.voucherSubmit, false);
                 setError(els.voucherError, 'Vocha imetumika. Tafadhali unganisha kifaa chako kwenye WiFi.');

@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Route;
 require __DIR__.'/Api/wifidog.php';
 require __DIR__.'/Api/mikrotik.php';
 require __DIR__.'/Api/omada.php';
+require __DIR__.'/Api/cudy.php';
 
 Route::prefix('v1')->group(function () {
     require __DIR__.'/Api/v1/portal.php';

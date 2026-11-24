@@ -44,9 +44,11 @@ class CaptiveSessionService
                 ? (int) $client['gw_port']
                 : null;
             $fallbackGwAddress = $gateway->lan_ip ?: null;
-            $fallbackGwPort = $gateway->gateway_type === NetworkDevice::GATEWAY_MIKROTIK
-                ? (int) ($gateway->hotspot_port ?: config('mikrotik.hotspot_port', 80))
-                : (int) ($gateway->wifidog_port ?: 2060);
+            $fallbackGwPort = match ($gateway->gateway_type) {
+                NetworkDevice::GATEWAY_MIKROTIK => (int) ($gateway->hotspot_port ?: config('mikrotik.hotspot_port', 80)),
+                NetworkDevice::GATEWAY_CUDY => (int) ($gateway->hotspot_port ?: config('cudy.uam_port', 3990)),
+                default => (int) ($gateway->wifidog_port ?: 2060),
+            };
             $gatewayIdentifier = (string) ($gateway->gateway_id ?: $gateway->serial_number ?: $gateway->id);
 
             if ($existing) {
@@ -712,6 +714,10 @@ class CaptiveSessionService
             return url('/gateway/mikrotik/'.$session->token);
         }
 
+        if ($session->networkDevice?->gateway_type === NetworkDevice::GATEWAY_CUDY) {
+            return app(\App\Services\Cudy\CudyRouterDriver::class)->gatewayAuthRedirectUrl($session);
+        }
+
         $address = $session->gw_address ?: $session->networkDevice?->lan_ip;
         $port = $session->gw_port
             ?: $session->networkDevice?->wifidog_port
@@ -766,7 +772,9 @@ class CaptiveSessionService
                 'subdomain' => $session->company->subdomain,
             ],
             'gateway' => [
+                'id' => $session->network_device_id,
                 'name' => $session->networkDevice?->name,
+                'type' => $session->networkDevice?->gateway_type,
             ],
             'client' => [
                 'ip' => $session->client_ip,

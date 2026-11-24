@@ -50,6 +50,7 @@ class CaptivePortalController extends Controller
                 'allows_mobile_money' => $company->allowsPortalPaymentMethod('mobile_money'),
                 'allows_voucher' => $company->allowsPortalPaymentMethod('voucher'),
                 'router_name' => $router?->name,
+                'gateway_type' => $router?->gateway_type,
                 'session_token' => $session?->token,
                 'client_mac' => $session?->client_mac,
                 'gateway_auth_url' => $session

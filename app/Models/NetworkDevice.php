@@ -22,11 +22,14 @@ class NetworkDevice extends Model
 
     public const GATEWAY_OMADA = 'omada';
 
+    public const GATEWAY_CUDY = 'cudy';
+
     public const GATEWAY_TYPES = [
         self::GATEWAY_MIKROTIK,
         self::GATEWAY_RUIJIE,
         self::GATEWAY_WAVLINK,
         self::GATEWAY_OMADA,
+        self::GATEWAY_CUDY,
     ];
 
     protected $fillable = [

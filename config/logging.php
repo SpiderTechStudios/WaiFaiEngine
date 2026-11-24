@@ -138,6 +138,17 @@ return [
             'replace_placeholders' => true,
         ],
 
+        /*
+        | Cudy AP1300 Outdoor / Manual portal traffic.
+        | Tail it with: tail -f storage/logs/cudy.log
+        */
+        'cudy' => [
+            'driver' => 'single',
+            'path' => storage_path('logs/cudy.log'),
+            'level' => env('CUDY_LOG_LEVEL', 'debug'),
+            'replace_placeholders' => true,
+        ],
+
     ],
 
 ];

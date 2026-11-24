@@ -29,6 +29,7 @@ class RouterService
         $gatewayType = $data['gateway_type'];
         $isMikroTik = $gatewayType === NetworkDevice::GATEWAY_MIKROTIK;
         $isOmada = $gatewayType === NetworkDevice::GATEWAY_OMADA;
+        $isCudy = $gatewayType === NetworkDevice::GATEWAY_CUDY;
 
         $router = NetworkDevice::query()->create([
             'company_id' => $company->id,
@@ -36,11 +37,15 @@ class RouterService
             'type' => 'router',
             'gateway_type' => $gatewayType,
             'name' => $data['name'],
+            'model' => $data['model'] ?? ($isCudy ? 'AP1300 Outdoor' : null),
+            'firmware' => $data['firmware'] ?? ($isCudy ? (string) config('cudy.recommended_firmware') : null),
+            'mac_address' => $data['mac_address'] ?? null,
             'lan_ip' => $data['lan_ip'] ?? null,
             'api_host' => ($isMikroTik || $isOmada) ? ($data['api_host'] ?? null) : null,
             'api_port' => match (true) {
                 $isMikroTik => (int) ($data['api_port'] ?? 443),
                 $isOmada => (int) ($data['api_port'] ?? config('omada.default_port', 8043)),
+                $isCudy => (int) ($data['api_port'] ?? 80),
                 default => null,
             },
             'api_username' => ($isMikroTik || $isOmada) ? ($data['api_username'] ?? null) : null,
@@ -51,26 +56,43 @@ class RouterService
                 $isMikroTik => (string) ($data['gateway_id'] ?? $data['serial_number'] ?? 'mt-'.Str::lower(Str::random(10))),
                 $isOmada => $data['gateway_id'] ?? $data['omada_controller_id'] ?? null,
                 $gatewayType === NetworkDevice::GATEWAY_RUIJIE => $data['gateway_id'] ?? null,
+                $isCudy => (string) ($data['gateway_id'] ?? $data['router_identity'] ?? 'cudy-'.Str::lower(Str::random(8))),
                 default => $data['gateway_id'] ?? null,
             },
-            'serial_number' => in_array($gatewayType, [NetworkDevice::GATEWAY_RUIJIE, NetworkDevice::GATEWAY_MIKROTIK, NetworkDevice::GATEWAY_OMADA], true)
+            'serial_number' => in_array($gatewayType, [
+                NetworkDevice::GATEWAY_RUIJIE,
+                NetworkDevice::GATEWAY_MIKROTIK,
+                NetworkDevice::GATEWAY_OMADA,
+                NetworkDevice::GATEWAY_CUDY,
+            ], true)
                 ? ($data['serial_number'] ?? $data['omada_controller_id'] ?? null)
                 : null,
-            'router_identity' => $isMikroTik
-                ? ($data['router_identity'] ?? $data['serial_number'] ?? null)
-                : ($isOmada ? ($data['router_identity'] ?? $data['omada_controller_id'] ?? null) : null),
+            'router_identity' => match (true) {
+                $isMikroTik => $data['router_identity'] ?? $data['serial_number'] ?? null,
+                $isOmada => $data['router_identity'] ?? $data['omada_controller_id'] ?? null,
+                $isCudy => $data['router_identity'] ?? $data['gateway_id'] ?? null,
+                default => null,
+            },
             'wifidog_port' => $gatewayType === NetworkDevice::GATEWAY_RUIJIE
                 ? (int) ($data['wifidog_port'] ?? 2060)
                 : null,
-            'hotspot_port' => $isMikroTik
-                ? (int) ($data['hotspot_port'] ?? config('mikrotik.hotspot_port', 80))
-                : null,
-            'portal_key' => $isMikroTik ? Str::random((int) config('mikrotik.portal_key_length', 48)) : null,
-            'callback_secret' => $isMikroTik
-                ? Crypt::encryptString(Str::random((int) config('mikrotik.callback_secret_length', 48)))
-                : null,
+            'hotspot_port' => match (true) {
+                $isMikroTik => (int) ($data['hotspot_port'] ?? config('mikrotik.hotspot_port', 80)),
+                $isCudy => (int) ($data['hotspot_port'] ?? config('cudy.uam_port', 3990)),
+                default => null,
+            },
+            'portal_key' => match (true) {
+                $isMikroTik => Str::random((int) config('mikrotik.portal_key_length', 48)),
+                $isCudy => Str::random((int) config('cudy.portal_key_length', 48)),
+                default => null,
+            },
+            'callback_secret' => match (true) {
+                $isMikroTik => Crypt::encryptString(Str::random((int) config('mikrotik.callback_secret_length', 48))),
+                $isCudy => Crypt::encryptString(Str::random((int) config('cudy.radius_secret_length', 32))),
+                default => null,
+            },
             'api_verify_tls' => ($isMikroTik || $isOmada) ? (bool) ($data['api_verify_tls'] ?? true) : true,
-            'connection_mode' => ($isMikroTik || $isOmada) ? ($data['connection_mode'] ?? 'public') : 'public',
+            'connection_mode' => ($isMikroTik || $isOmada || $isCudy) ? ($data['connection_mode'] ?? 'public') : 'public',
             'status' => $data['status'] ?? 'active',
         ]);
 
@@ -90,6 +112,7 @@ class RouterService
         $gatewayType = $data['gateway_type'] ?? $router->gateway_type;
         $isMikroTik = $gatewayType === NetworkDevice::GATEWAY_MIKROTIK;
         $isOmada = $gatewayType === NetworkDevice::GATEWAY_OMADA;
+        $isCudy = $gatewayType === NetworkDevice::GATEWAY_CUDY;
 
         if (array_key_exists('api_password', $data)) {
             $data['api_password'] = filled($data['api_password'])
@@ -107,16 +130,34 @@ class RouterService
             $data['hotspot_port'] = config('mikrotik.hotspot_port', 80);
         }
 
+        if ($isCudy && array_key_exists('hotspot_port', $data) && blank($data['hotspot_port'])) {
+            $data['hotspot_port'] = config('cudy.uam_port', 3990);
+        } elseif ($isCudy && blank($router->hotspot_port)) {
+            $data['hotspot_port'] = config('cudy.uam_port', 3990);
+        }
+
         if ($isMikroTik && blank($router->portal_key)) {
             $data['portal_key'] = Str::random((int) config('mikrotik.portal_key_length', 48));
+        }
+
+        if ($isCudy && blank($router->portal_key)) {
+            $data['portal_key'] = Str::random((int) config('cudy.portal_key_length', 48));
         }
 
         if ($isMikroTik && blank($router->callback_secret)) {
             $data['callback_secret'] = Crypt::encryptString(Str::random((int) config('mikrotik.callback_secret_length', 48)));
         }
 
+        if ($isCudy && blank($router->callback_secret)) {
+            $data['callback_secret'] = Crypt::encryptString(Str::random((int) config('cudy.radius_secret_length', 32)));
+        }
+
         if ($isMikroTik && blank($router->gateway_id)) {
             $data['gateway_id'] = 'mt-'.Str::lower(Str::random(10));
+        }
+
+        if ($isCudy && blank($router->gateway_id)) {
+            $data['gateway_id'] = 'cudy-'.Str::lower(Str::random(8));
         }
 
         if ($isOmada && array_key_exists('api_port', $data) && blank($data['api_port'])) {
@@ -233,6 +274,10 @@ class RouterService
             return $this->omadaIntegrationService->test($integration);
         }
 
+        if ($router->gateway_type === NetworkDevice::GATEWAY_CUDY) {
+            return app(\App\Services\Cudy\CudyRouterDriver::class)->health($router);
+        }
+
         $host = $router->lan_ip;
         $port = 80;
 
@@ -336,17 +381,20 @@ class RouterService
 
         $baseUrl = rtrim((string) config('app.url'), '/');
         $isMikroTik = $router->gateway_type === NetworkDevice::GATEWAY_MIKROTIK;
+        $isCudy = $router->gateway_type === NetworkDevice::GATEWAY_CUDY;
         $loginUrl = $isMikroTik
             ? $baseUrl.'/api/mikrotik/login?router='.$router->id
                 .'&key='.($router->portal_key ?: '<portal-key>')
                 .'&mac=$(mac)&ip=$(ip)&url=$(link-orig-esc)'
-            : null;
+            : ($isCudy
+                ? $baseUrl.'/api/cudy/portal/'.($router->portal_key ?: '<portal-key>')
+                : null);
         $loginTemplateUrl = $isMikroTik
             ? $baseUrl.'/api/mikrotik/login.html?router='.$router->id.'&key='.($router->portal_key ?: '')
             : null;
         $callbackSecret = null;
 
-        if ($isMikroTik && filled($router->callback_secret)) {
+        if (($isMikroTik || $isCudy) && filled($router->callback_secret)) {
             try {
                 $callbackSecret = Crypt::decryptString((string) $router->callback_secret);
             } catch (\Throwable) {
@@ -477,6 +525,54 @@ class RouterService
                     ],
                 ],
             ],
+            NetworkDevice::GATEWAY_CUDY => [
+                [
+                    'title' => 'Use a supported firmware',
+                    'description' => 'Flash official Cudy firmware that exposes Captive Portal with External Portal Server / Manual profile. Target AP1300 Outdoor 2.4.4 or newer when available.',
+                    'commands' => [
+                        'Recommended firmware: '.(string) config('cudy.recommended_firmware', '2.4.4'),
+                        'Download center: https://www.cudy.com/pages/download-center/ap1300-outdoor-1-0',
+                    ],
+                ],
+                [
+                    'title' => 'Run the AP in Wi-Fi Router mode for standalone portal',
+                    'description' => 'Standalone External Portal Server on AP1300 Outdoor requires Wireless Router mode (or a Cudy controller that owns the captive portal). Access Point-only mode behind another ISP router will not authorize clients by itself.',
+                    'commands' => [
+                        'Operation mode: Wi-Fi Router',
+                        'LAN IP on this router record: '.($router->lan_ip ?: '—'),
+                    ],
+                ],
+                [
+                    'title' => 'Configure Manual / External Portal Server',
+                    'description' => 'Enable Captive Portal, choose Manual (or External Portal Server), and paste the WaiFai UAM URL. Exact UI labels vary by firmware — confirm on the device.',
+                    'commands' => array_filter([
+                        'UAM / External Portal URL: '.($loginUrl ?: '—'),
+                        'RADIUS NAS ID: '.($router->gateway_id ?: '—'),
+                        'RADIUS secret: '.($callbackSecret ?: '(open setup after create to reveal)'),
+                        'CoA Port (device setting): '.(string) config('cudy.coa_port', 3799),
+                        'Preferred DNS: 8.8.8.8',
+                        'UAM Allowed / UAM Domain: '.$serverHost,
+                        'Lease time (seconds, device-side hint): '.(string) config('cudy.session_lease_seconds', 3600),
+                    ]),
+                ],
+                [
+                    'title' => 'Allow WaiFai before authentication',
+                    'description' => 'Clients must reach the WaiFai API and payment providers while still unauthenticated.',
+                    'commands' => [
+                        'Allowed host: '.$serverHost,
+                        'Portal page: '.$portalUrl,
+                    ],
+                ],
+                [
+                    'title' => 'Verify with hardware capture',
+                    'description' => 'Connect a phone, confirm redirect to /connect, pay or redeem a voucher, then capture the exact query parameters and authorize/CoA behaviour. Do not treat the integration as fully operational until those captures succeed.',
+                    'commands' => [
+                        'GET /api/cudy/diagnostics?key='.($router->portal_key ?: '<portal-key>'),
+                        'POST /api/v1/routers/'.$router->id.'/test',
+                        'Docs: docs/integrations/cudy-ap1300-outdoor.md',
+                    ],
+                ],
+            ],
             default => [
                 [
                     'title' => 'Set the hotspot portal',
@@ -504,6 +600,11 @@ class RouterService
                 : null,
             'callback_url' => $isMikroTik ? $baseUrl.'/api/mikrotik/callback' : null,
             'callback_secret' => $callbackSecret,
+            'radius_secret' => $isCudy ? $callbackSecret : null,
+            'uam_server_url' => $isCudy ? $loginUrl : null,
+            'coa_port' => $isCudy ? (int) config('cudy.coa_port', 3799) : null,
+            'authorization_mode' => $isCudy ? (string) config('cudy.authorization_mode') : null,
+            'protocol_verified' => $isCudy ? false : null,
             'steps' => $steps,
             'commands' => array_merge(...array_map(fn (array $step) => $step['commands'], $steps)),
         ];

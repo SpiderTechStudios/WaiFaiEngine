@@ -129,6 +129,90 @@ class GatewayResolver
     }
 
     /**
+     * Resolve a Cudy router from router id + portal key.
+     *
+     * @throws HttpException
+     */
+    public function resolveCudy(int $routerId, string $portalKey): NetworkDevice
+    {
+        $router = NetworkDevice::query()
+            ->with(['company', 'networkStation'])
+            ->where('type', 'router')
+            ->whereKey($routerId)
+            ->first();
+
+        if (! $router || $router->gateway_type !== NetworkDevice::GATEWAY_CUDY) {
+            throw new HttpException(404, 'Unknown Cudy device.');
+        }
+
+        $this->assertCudyUsable($router, $portalKey);
+
+        return $router;
+    }
+
+    /**
+     * Resolve a Cudy router from the portal key embedded in the UAM Server URL.
+     *
+     * @throws HttpException
+     */
+    public function resolveCudyByPortalKey(string $portalKey): NetworkDevice
+    {
+        $portalKey = trim($portalKey);
+
+        if ($portalKey === '') {
+            throw new HttpException(400, 'Cudy portal key is required.');
+        }
+
+        $router = NetworkDevice::query()
+            ->with(['company', 'networkStation'])
+            ->where('type', 'router')
+            ->where('gateway_type', NetworkDevice::GATEWAY_CUDY)
+            ->where('portal_key', $portalKey)
+            ->orderByDesc('id')
+            ->first();
+
+        if (! $router) {
+            Log::warning('cudy.gateway_unknown', [
+                'portal_key_hash' => hash('sha256', $portalKey),
+            ]);
+
+            throw new HttpException(404, 'Unknown Cudy portal key.');
+        }
+
+        $this->assertCudyUsable($router, $portalKey);
+
+        return $router;
+    }
+
+    /**
+     * @throws HttpException
+     */
+    private function assertCudyUsable(NetworkDevice $router, string $portalKey): void
+    {
+        if ($router->status !== 'active') {
+            throw new HttpException(404, 'Cudy device is not active.');
+        }
+
+        if (blank($router->portal_key) || ! hash_equals((string) $router->portal_key, $portalKey)) {
+            throw new HttpException(403, 'Invalid Cudy portal key.');
+        }
+
+        $company = $router->company;
+
+        if (! $company || $company->status !== 'active') {
+            throw new HttpException(404, 'This Cudy device belongs to an inactive company.');
+        }
+
+        if (blank($company->subdomain)) {
+            throw new HttpException(422, 'Captive portal subdomain is not configured for this network.');
+        }
+
+        if (! (bool) config('cudy.enabled', true)) {
+            throw new HttpException(503, 'Cudy integration is disabled.');
+        }
+    }
+
+    /**
      * Match WiFiDog gw_id / Ruijie device id against network_devices.gateway_id or serial_number.
      */
     public function findByGatewayIdentifier(string $gwId): ?NetworkDevice

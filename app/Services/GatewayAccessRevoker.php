@@ -4,13 +4,17 @@ namespace App\Services;
 
 use App\Models\CaptiveSession;
 use App\Models\NetworkDevice;
+use App\Services\Cudy\CudyRouterDriver;
 use App\Services\MikroTik\MikroTikService;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 
 class GatewayAccessRevoker
 {
-    public function __construct(private MikroTikService $mikroTik) {}
+    public function __construct(
+        private MikroTikService $mikroTik,
+        private CudyRouterDriver $cudy,
+    ) {}
 
     /**
      * Remove a client's access from the router that owns the captive session.
@@ -35,6 +39,7 @@ class GatewayAccessRevoker
             ],
             NetworkDevice::GATEWAY_RUIJIE,
             NetworkDevice::GATEWAY_WAVLINK => $this->revokeWiFiDog($session, $router),
+            NetworkDevice::GATEWAY_CUDY => $this->cudy->revoke($session),
             default => $this->unsupported($router),
         };
     }
