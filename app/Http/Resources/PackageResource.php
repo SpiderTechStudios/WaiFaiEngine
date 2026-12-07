@@ -27,6 +27,9 @@ class PackageResource extends JsonResource
             'status' => $this->status,
             'sort_order' => (int) $this->sort_order,
             'visible_on_portal' => (bool) $this->visible_on_portal,
+            // Optional scoping. Empty arrays mean the package is company-wide.
+            'station_ids' => $this->whenLoaded('networkStations', fn () => $this->networkStations->pluck('id')->values()->all()),
+            'router_ids' => $this->whenLoaded('networkDevices', fn () => $this->networkDevices->pluck('id')->values()->all()),
             // Sales metrics, only present when the caller asked for them.
             'sold' => $this->when($this->hasMetric('sold'), fn () => (int) $this->sold),
             'revenue' => $this->when($this->hasMetric('revenue'), fn () => (float) $this->revenue),

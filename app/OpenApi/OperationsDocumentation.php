@@ -428,6 +428,8 @@ class OperationsDocumentation
             new OA\Property(property: 'devices_allowed', type: 'integer', nullable: true, example: 2, description: 'Null = unlimited'),
             new OA\Property(property: 'visible_on_portal', type: 'boolean', nullable: true, example: true),
             new OA\Property(property: 'sort_order', type: 'integer', nullable: true, example: 1),
+            new OA\Property(property: 'station_ids', type: 'array', nullable: true, items: new OA\Items(type: 'integer'), example: [3], description: 'Optional station scoping. Omit or send [] for company-wide.'),
+            new OA\Property(property: 'router_ids', type: 'array', nullable: true, items: new OA\Items(type: 'integer'), example: [7], description: 'Optional router scoping. Omit or send [] for company-wide.'),
         ])),
         responses: [
             new OA\Response(response: 201, description: 'Created', content: new OA\JsonContent(ref: '#/components/schemas/PackageCreatedResponse')),
@@ -473,6 +475,8 @@ class OperationsDocumentation
             new OA\Property(property: 'devices_allowed', type: 'integer', nullable: true, description: 'Null = unlimited'),
             new OA\Property(property: 'visible_on_portal', type: 'boolean', nullable: true),
             new OA\Property(property: 'sort_order', type: 'integer', nullable: true),
+            new OA\Property(property: 'station_ids', type: 'array', nullable: true, items: new OA\Items(type: 'integer'), description: 'Optional station scoping. Omit to keep, send [] to clear.'),
+            new OA\Property(property: 'router_ids', type: 'array', nullable: true, items: new OA\Items(type: 'integer'), description: 'Optional router scoping. Omit to keep, send [] to clear.'),
         ])),
         responses: [
             new OA\Response(response: 200, description: 'Updated', content: new OA\JsonContent(ref: '#/components/schemas/PackageResponse')),
@@ -1016,4 +1020,3 @@ class OperationsDocumentation
     )]
     public function updateSettings(): void {}
 }
-

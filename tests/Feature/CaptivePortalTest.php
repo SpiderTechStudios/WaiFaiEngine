@@ -6,6 +6,7 @@ use App\Models\CaptiveSession;
 use App\Models\Company;
 use App\Models\InternetPlan;
 use App\Models\NetworkDevice;
+use App\Models\RouterPlan;
 use App\Models\StationPlan;
 use App\Services\RouterService;
 use Tests\TestCase;
@@ -63,6 +64,69 @@ class CaptivePortalTest extends TestCase
         $this->get('/connect?subdomain=juku&router='.$router->gateway_id)
             ->assertOk()
             ->assertSee('Company Plan');
+    }
+
+    public function test_connect_page_prioritizes_router_plans_over_station_and_global(): void
+    {
+        $owner = $this->createUser();
+        $company = $this->createCompanyFor($owner, 'owner', ['subdomain' => 'juku']);
+
+        $routerPlan = $this->createPlan($company, 'Router Only Plan', 1000, 'active');
+        $stationPlan = $this->createPlan($company, 'Station Plan', 2000, 'active');
+        $globalPlan = $this->createPlan($company, 'Global Plan', 3000, 'active');
+
+        $router = $this->createRouter($company, '58b4bb192d35', $owner);
+
+        StationPlan::query()->create([
+            'company_id' => $company->id,
+            'network_station_id' => $router->network_station_id,
+            'internet_plan_id' => $stationPlan->id,
+            'status' => 'active',
+        ]);
+
+        RouterPlan::query()->create([
+            'company_id' => $company->id,
+            'network_device_id' => $router->id,
+            'internet_plan_id' => $routerPlan->id,
+            'status' => 'active',
+        ]);
+
+        $this->get('/connect?subdomain=juku&router='.$router->gateway_id)
+            ->assertOk()
+            ->assertSee('Router Only Plan')
+            ->assertDontSee('Station Plan')
+            ->assertDontSee('Global Plan');
+    }
+
+    public function test_router_scoped_plan_does_not_leak_to_another_router(): void
+    {
+        $owner = $this->createUser();
+        $company = $this->createCompanyFor($owner, 'owner', ['subdomain' => 'juku']);
+
+        $routerPlan = $this->createPlan($company, 'Router A Plan', 1000, 'active');
+        $this->createPlan($company, 'Global Plan', 3000, 'active');
+
+        $routerA = $this->createRouter($company, 'router-aaa', $owner);
+        $routerB = $this->createRouter($company, 'router-bbb', $owner);
+
+        RouterPlan::query()->create([
+            'company_id' => $company->id,
+            'network_device_id' => $routerA->id,
+            'internet_plan_id' => $routerPlan->id,
+            'status' => 'active',
+        ]);
+
+        // Router A sees only its scoped plan.
+        $this->get('/connect?subdomain=juku&router='.$routerA->gateway_id)
+            ->assertOk()
+            ->assertSee('Router A Plan')
+            ->assertDontSee('Global Plan');
+
+        // Router B sees the company-wide plan, not Router A's plan.
+        $this->get('/connect?subdomain=juku&router='.$routerB->gateway_id)
+            ->assertOk()
+            ->assertSee('Global Plan')
+            ->assertDontSee('Router A Plan');
     }
 
     public function test_connect_page_returns_404_for_unknown_subdomain(): void

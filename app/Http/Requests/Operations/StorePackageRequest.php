@@ -41,6 +41,12 @@ class StorePackageRequest extends FormRequest
             'devices_allowed' => ['nullable', 'integer', 'min:0', 'max:10000'],
             'visible_on_portal' => ['nullable', 'boolean'],
             'sort_order' => ['nullable', 'integer', 'min:0'],
+            // Optional scoping. Both are nullable: omit them (or send empty
+            // arrays) to keep the package available to the whole company.
+            'station_ids' => ['nullable', 'array'],
+            'station_ids.*' => ['integer', 'distinct'],
+            'router_ids' => ['nullable', 'array'],
+            'router_ids.*' => ['integer', 'distinct'],
         ];
     }
 

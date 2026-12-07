@@ -1,0 +1,300 @@
+================================================================================
+WAI-FAI  -  ADDING A NEW MIKROTIK (RouterOS v7) - STEP BY STEP
+================================================================================
+Validated on:  MikroTik hEX S, RouterOS 7.20.8 (long-term)
+Server (VPS):  65.21.184.61  (api.waifai.co.tz)
+WireGuard:     wg0 = 10.20.0.1/24, ListenPort 51820
+Server pubkey: vK7V8d5OAGD4roZd2Xz1iNWI7csAi2duo9qte7pIJR0=
+
+Existing peers (DO NOT change these when adding a new router):
+  10.20.0.2  -> existing MikroTik #1
+  10.20.0.3  -> existing MikroTik #2 (hEX S, tested here)
+
+For each new router pick the next free tunnel IP: 10.20.0.4, 10.20.0.5, ...
+In this guide:  <NEW_IP> = 10.20.0.4   (replace everywhere)
+                <PUBKEY> = new router's WireGuard public key
+                <ADMINPW> = router admin password (e.g. admin$$001)
+
+--------------------------------------------------------------------------------
+0. TOPOLOGY (must be correct or it will never work)
+--------------------------------------------------------------------------------
+Phone --WiFi--> Ruijie AP (BRIDGE / AP mode only) --LAN--> MikroTik ether5
+MikroTik ether1 --> upstream internet (ISP / landlord router)
+MikroTik wg-waifai --> WireGuard tunnel to VPS (10.20.0.1)
+
+Rules:
+- The MikroTik is the ONLY router doing DHCP/NAT/captive portal.
+- The Ruijie AP must be in AP/bridge mode:
+    * its DHCP server OFF
+    * its NAT/router mode OFF
+    * its own captive portal OFF
+  Connect the AP by its LAN port to ether5 (or a switch on ether5).
+  If the AP hands out its own subnet (e.g. 10.44.77.x / 192.168.10.x),
+  phones bypass the MikroTik hotspot and payment will NOT unlock them.
+- Put the WAN on ether1 and the hotspot/guest LAN on ether5.
+
+--------------------------------------------------------------------------------
+1. MIKROTIK - WIREGUARD INTERFACE
+--------------------------------------------------------------------------------
+Open Winbox -> New Terminal.
+
+Create the tunnel interface (once):
+  /interface/wireguard/add name=wg-waifai listen-port=13231
+
+Read and copy the router's PUBLIC key:
+  /interface/wireguard/print detail
+  # copy public-key="...."  -> this is <PUBKEY>
+
+Give the tunnel its address (use the /32 form; see step 3 for the route):
+  /ip/address/add address=<NEW_IP>/32 interface=wg-waifai
+  # example: /ip/address/add address=10.20.0.4/32 interface=wg-waifai
+
+Add the peer pointing to the VPS:
+  /interface/wireguard/peers/add interface=wg-waifai \
+    public-key="vK7V8d5OAGD4roZd2Xz1iNWI7csAi2duo9qte7pIJR0=" \
+    endpoint-address=65.21.184.61 endpoint-port=51820 \
+    allowed-address=10.20.0.1/32 persistent-keepalive=25s \
+    comment="WaiFai VPS"
+
+Verify handshake (do NOT proceed until a handshake appears):
+  /interface/wireguard/peers/print detail
+  # look for: last-handshake=...   (a value in seconds/minutes)
+
+--------------------------------------------------------------------------------
+2. VPS - ADD THE NEW PEER (do NOT touch existing peers)
+--------------------------------------------------------------------------------
+Preferred (no restart, does not affect existing routers):
+
+  sudo wg set wg0 peer <PUBKEY> allowed-ips <NEW_IP>/32
+  sudo wg show
+
+Persist it for reboots - append to /etc/wireguard/wg0.conf:
+
+  [Peer]
+  # WaiFai <ROUTER_NAME>
+  PublicKey = <PUBKEY>
+  AllowedIPs = <NEW_IP>/32
+
+(Do NOT run "systemctl restart wg-quick@wg0" on a busy server unless you
+ accept a short drop for all peers. `wg set` above is enough for now.)
+
+Confirm on the VPS:
+  ip -brief addr show wg0     # must show inet 10.20.0.1/24
+
+--------------------------------------------------------------------------------
+3. *** THE GOTCHA *** - ROUTE BACK TO THE VPS ON THE MIKROTIK
+--------------------------------------------------------------------------------
+A /32 tunnel address on RouterOS does NOT create a connected 10.20.0.0/24
+route. Without the next command the handshake works, but ping/HTTP to the
+VPS is silently dropped (this was the exact failure on 10.20.0.3):
+  - server -> router: request arrives, router has no route to reply => drops
+  - router -> server: no route to 10.20.0.1 => drops
+
+Add the host route on the MikroTik:
+  /ip/route/add dst-address=10.20.0.1/32 gateway=wg-waifai
+
+Verify:
+  /ip/route/print where dst-address~"10.20"
+  # should list BOTH 10.20.0.3/32 (own address) AND 10.20.0.1/32 via wg-waifai
+
+(Alternative: use address <NEW_IP>/24 instead of /32 - that creates the connected
+ route automatically. /32 + explicit route is what was validated here.)
+
+--------------------------------------------------------------------------------
+4. MIKROTIK - FIREWALL MUST ACCEPT INPUT FROM THE TUNNEL
+--------------------------------------------------------------------------------
+Default defconf has "drop all not coming from LAN" and wg-waifai is not in the
+LAN list, so put an accept rule at the very top of the input chain:
+
+  /ip/firewall/filter/add chain=input action=accept in-interface=wg-waifai \
+    place-before=0 comment="WaiFai WG"
+
+Verify it is FIRST in the input chain:
+  /ip/firewall/filter/print where chain=input
+
+--------------------------------------------------------------------------------
+5. TEST CONNECTIVITY BOTH WAYS (do not continue until 0% loss)
+--------------------------------------------------------------------------------
+From the MikroTik:
+  /ping 10.20.0.1 count=3
+  # expect: sent=3 received=3 packet-loss=0%
+
+From the VPS:
+  ping -c 3 <NEW_IP>
+  # expect: 3 received, 0% packet loss
+
+If you get "sent=3 received=0":
+  - check step 3 route exists
+  - check step 4 accept rule is first
+  - check /interface/wireguard/peers/print detail shows allowed-address=10.20.0.1/32
+  - on the VPS: tcpdump -ni wg0 icmp   (see if requests arrive / replies return)
+
+--------------------------------------------------------------------------------
+6. ENABLE RouterOS REST API (WaiFai uses it to create the hotspot user)
+--------------------------------------------------------------------------------
+RouterOS v7 only. v6 has no /rest and will NOT work - upgrade to v7.
+
+Enable HTTP REST, bound to the tunnel only (WireGuard already encrypts it,
+so plain HTTP :80 is fine and avoids self-signed cert problems):
+
+  /ip/service/set www disabled=no port=80 address=10.20.0.0/24
+
+(Could use www-ssl on 443 with a certificate, but it needs a valid cert.)
+
+Test from the VPS - this is the SAME call WaiFai makes:
+  curl -u 'admin:<ADMINPW>' http://<NEW_IP>/rest/system/resource
+
+Success = JSON with "version", "uptime", "board-name".
+  - 401/403 -> wrong password or user missing the "rest-api" policy.
+  - refused/timeout -> service disabled or firewall (step 4).
+  - "Router API endpoint not found" -> RouterOS v6 or REST not enabled.
+
+API user policy: the "admin" user is in the "full" group and works. For a
+dedicated account: create a group with read,write,rest-api (and api) and a
+user in it, then use those in WaiFai.
+
+--------------------------------------------------------------------------------
+7. WAI-FAI ADMIN - ROUTER RECORD
+--------------------------------------------------------------------------------
+Routers -> Add (or Edit this router) and set:
+  Gateway type     : MikroTik
+  Connection mode  : VPN            <- REQUIRED for a private 10.x api_host
+  API host         : <NEW_IP>       (e.g. 10.20.0.4)
+  API port         : 80
+  API username     : admin
+  API password     : <ADMINPW>
+  LAN IP           : 192.168.50.1   (the ether5 / hotspot gateway the PHONE uses)
+  Hotspot port     : 80
+  Status           : active
+
+Save, then press the router's "Test" action. Expect:
+  reachable: true, authenticated: true, routeros_version 7.20.8
+
+IMPORTANT - two different IPs:
+  api_host = tunnel IP (10.20.0.x)  -> server -> router (REST)
+  lan_ip   = 192.168.50.1           -> phone  -> router (hotspot /login form)
+
+--------------------------------------------------------------------------------
+8. MIKROTIK - WAN, DHCP, NAT, HOTSPOT (ether5)
+--------------------------------------------------------------------------------
+WAN (ether1) - internet in:
+  /ip/dhcp-client/print
+  # ensure a client is running on ether1 (or set a static IP + default route)
+  /ip/firewall/nat/print
+  # ensure masquerade on the WAN, e.g.:
+  /ip/firewall/nat/add chain=srcnat action=masquerade out-interface=ether1 \
+    comment="WaiFai WAN NAT"
+
+Guest LAN + DHCP on ether5 (use your own subnet if not 192.168.50.0/24):
+  /ip/address/add address=192.168.50.1/24 interface=ether5
+  /ip/pool/add name=wf-pool ranges=192.168.50.10-192.168.50.250
+  /ip/dhcp-server/add name=wf-dhcp interface=ether5 address-pool=wf-pool lease-time=1h disabled=no
+  /ip/dhcp-server/network/add address=192.168.50.0/24 gateway=192.168.50.1 dns-server=192.168.50.1
+
+Hotspot on ether5 (the "IP > Hotspot > Hotspot Setup" wizard can do this too;
+pick ether5 and gateway 192.168.50.1):
+  /ip/hotspot/print
+  # confirm it is bound to ether5 / 192.168.50.0/24
+
+Hotspot profile - REQUIRED so the WaiFai gateway form (plain user/pass POST)
+can log the client in:
+  /ip/hotspot/profile/print
+  /ip/hotspot/profile/set [find] login-by=http-pap
+  # (also acceptable: http-chap,http-pap)
+
+Walled garden - allow an UNAUTHENTICATED phone to reach the portal + API:
+  /ip/hotspot/walled-garden/add dst-host=api.waifai.co.tz action=allow comment="WaiFai portal"
+  /ip/hotspot/walled-garden/ip/add action=accept dst-address=65.21.184.61 comment="WaiFai VPS"
+
+Install the WaiFai login redirect page (the exact URLs are shown in the WaiFai
+router "setup" panel for this router; they look like this):
+  /file/copy hotspot/login.html hotspot/login.html.bak
+  /tool/fetch url="https://api.waifai.co.tz/api/mikrotik/login.html?router=<ROUTER_ID>&key=<PORTAL_KEY>" \
+    dst-path=hotspot/login.html mode=https check-certificate=yes
+
+This page sends the browser to:
+  https://api.waifai.co.tz/api/mikrotik/login?router=<ROUTER_ID>&key=<PORTAL_KEY>&mac=$(mac)&ip=$(ip)&url=$(link-orig-esc)
+
+--------------------------------------------------------------------------------
+9. RUIJIE AP (e.g. Reyee 6262 / "idk kitonga wifi")
+--------------------------------------------------------------------------------
+- Set to AP / bridge mode. Disable its DHCP server, NAT and captive portal.
+- Connect its LAN port to ether5 (or a switch on the ether5 network).
+- SSID clients must get an address from the MikroTik pool: 192.168.50.x,
+  gateway 192.168.50.1.
+
+Check on a phone: Wi-Fi settings -> IP should be 192.168.50.x, gateway 192.168.50.1.
+If the phone gets something else (10.x, 192.168.88.x, 192.168.10.x), the AP is
+still routing/NAT-ing -> fix the AP mode before testing payment.
+
+--------------------------------------------------------------------------------
+10. END-TO-END TEST (voucher or mobile money)
+--------------------------------------------------------------------------------
+1. Phone joins the SSID, gets 192.168.50.x, gateway 192.168.50.1.
+2. Open any http site -> should redirect to https://api.waifai.co.tz/... portal.
+3. Redeem a voucher / pay.
+4. Phone is sent to /gateway/mikrotik/<token>; WaiFai creates a one-time hotspot
+   user (wf_<token>) on the router via REST, then the phone POSTs to
+   http://192.168.50.1/login and goes online.
+5. Verify on the MikroTik:
+     /ip/hotspot/user/print            # wf_<token> present, profile wf-<company>-<plan>
+     /ip/hotspot/active/print          # client connected
+   Verify in WaiFai: the captive session is authenticated and a NetworkSession is active.
+
+If the phone shows "could not prepare your internet access":
+   WaiFai could not reach REST. Re-run step 6 curl from the VPS. Check
+   storage/logs/laravel.log for "MikroTik gateway provisioning failed" and
+   "MikroTik API request failed" (the real cause is in the message).
+   The voucher/payment is already committed at that point; provisioning is
+   retried when the phone reopens /gateway/mikrotik/<token>.
+
+--------------------------------------------------------------------------------
+11. TROUBLESHOOTING CHE AT SHEET
+--------------------------------------------------------------------------------
+Handshake OK but ping fails both ways
+  -> Missing route on the router (step 3). /32 address with no route to 10.20.0.1.
+Ping OK but curl refused
+  -> www service disabled or address not bound (step 6).
+curl 401 / 403
+  -> Wrong password or API user lacks read/write/rest-api policy.
+curl returns "Router API endpoint not found"
+  -> RouterOS v6, or REST not enabled. Upgrade to v7 / enable www.
+VPS sees endpoint but transfer is one-sided
+  -> Router->VPS works, VPS->router dropped for no route (step 3) or firewall.
+"could not prepare your internet access"
+  -> Backend REST to the router failed (run the step 6 curl from the VPS).
+Phone gets the wrong subnet
+  -> Ruijie AP is routing/NAT-ing; set it to AP/bridge (step 9).
+Voucher consumed, phone still offline
+  -> login-by not http-pap, wrong lan_ip, or phone posted to wrong gateway.
+  -> check /ip/hotspot/active print and /ip/hotspot/user print.
+Login form posts but nothing happens on HTTPS portal
+  -> Ensure hotspot_scheme=http and login-by=http-pap; the auto-login form is
+     HTTP to 192.168.50.1 (WireGuard/REST is separate and unaffected).
+
+--------------------------------------------------------------------------------
+12. QUICK COPY-PASTE (replace <NEW_IP>, <PUBKEY>, <ADMINPW>)
+--------------------------------------------------------------------------------
+# --- on the new MikroTik (Winbox terminal) ---
+/interface/wireguard/add name=wg-waifai listen-port=13231
+/interface/wireguard/print detail
+/ip/address/add address=<NEW_IP>/32 interface=wg-waifai
+/interface/wireguard/peers/add interface=wg-waifai public-key="vK7V8d5OAGD4roZd2Xz1iNWI7csAi2duo9qte7pIJR0=" endpoint-address=65.21.184.61 endpoint-port=51820 allowed-address=10.20.0.1/32 persistent-keepalive=25s comment="WaiFai VPS"
+/ip/route/add dst-address=10.20.0.1/32 gateway=wg-waifai
+/ip/firewall/filter/add chain=input action=accept in-interface=wg-waifai place-before=0 comment="WaiFai WG"
+/ip/service/set www disabled=no port=80 address=10.20.0.0/24
+/ip/hotspot/profile/set [find] login-by=http-pap
+/ip/hotspot/walled-garden/add dst-host=api.waifai.co.tz action=allow comment="WaiFai portal"
+
+# --- on the VPS ---
+sudo wg set wg0 peer <PUBKEY> allowed-ips <NEW_IP>/32
+sudo wg show
+ip -brief addr show wg0
+ping -c 3 <NEW_IP>
+curl -u 'admin:<ADMINPW>' http://<NEW_IP>/rest/system/resource
+
+# --- WaiFai admin ---
+# api_host=<NEW_IP>  api_port=80  api_username=admin  api_password=<ADMINPW>
+# lan_ip=192.168.50.1  hotspot_port=80  connection_mode=vpn  status=active
+# then press "Test"
+================================================================================

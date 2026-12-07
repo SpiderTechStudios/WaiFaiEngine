@@ -4,9 +4,11 @@ namespace Tests\Feature;
 
 use App\Models\Company;
 use App\Models\InternetPlan;
+use App\Models\NetworkDevice;
 use App\Models\PaymentTransaction;
 use App\Models\RevenueRecord;
 use App\Models\User;
+use App\Services\RouterService;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Str;
 use Tests\TestCase;
@@ -254,6 +256,89 @@ class PackageApiTest extends TestCase
             ->assertStatus(422);
     }
 
+    public function test_package_can_be_assigned_to_stations_and_routers(): void
+    {
+        $router = $this->router();
+        $stationId = (int) $router->network_station_id;
+
+        $data = $this->withHeaders($this->headers)->postJson('/api/v1/packages', [
+            'name' => 'Scoped Plan',
+            'price' => 1500,
+            'duration' => 1,
+            'duration_unit' => 'DAYS',
+            'station_ids' => [$stationId],
+            'router_ids' => [$router->id],
+        ])->assertCreated()->json('data');
+
+        $this->assertSame([$stationId], $data['station_ids']);
+        $this->assertSame([$router->id], $data['router_ids']);
+        $this->assertDatabaseHas('station_plans', [
+            'internet_plan_id' => $data['id'],
+            'network_station_id' => $stationId,
+        ]);
+        $this->assertDatabaseHas('router_plans', [
+            'internet_plan_id' => $data['id'],
+            'network_device_id' => $router->id,
+        ]);
+    }
+
+    public function test_package_assignments_are_optional(): void
+    {
+        $data = $this->withHeaders($this->headers)->postJson('/api/v1/packages', [
+            'name' => 'Global Plan',
+            'price' => 1000,
+            'duration' => 1,
+            'duration_unit' => 'DAYS',
+        ])->assertCreated()->json('data');
+
+        $this->assertSame([], $data['station_ids']);
+        $this->assertSame([], $data['router_ids']);
+    }
+
+    public function test_package_assignments_can_be_cleared(): void
+    {
+        $router = $this->router();
+        $plan = $this->plan([
+            'station_ids' => [(int) $router->network_station_id],
+            'router_ids' => [$router->id],
+        ]);
+
+        $data = $this->withHeaders($this->headers)
+            ->patchJson('/api/v1/packages/'.$plan->id, [
+                'station_ids' => [],
+                'router_ids' => [],
+            ])
+            ->assertOk()
+            ->json('data');
+
+        $this->assertSame([], $data['station_ids']);
+        $this->assertSame([], $data['router_ids']);
+        $this->assertDatabaseMissing('station_plans', ['internet_plan_id' => $plan->id]);
+        $this->assertDatabaseMissing('router_plans', ['internet_plan_id' => $plan->id]);
+    }
+
+    public function test_package_rejects_station_or_router_from_another_company(): void
+    {
+        $other = $this->createUser();
+        $otherCompany = $this->createCompanyFor($other);
+        $otherRouter = $this->router($otherCompany, $other);
+
+        $base = [
+            'name' => 'Foreign Scope',
+            'price' => 1000,
+            'duration' => 1,
+            'duration_unit' => 'DAYS',
+        ];
+
+        $this->withHeaders($this->headers)->postJson('/api/v1/packages', $base + [
+            'station_ids' => [(int) $otherRouter->network_station_id],
+        ])->assertStatus(422)->assertJsonValidationErrors(['station_ids'], 'data');
+
+        $this->withHeaders($this->headers)->postJson('/api/v1/packages', $base + [
+            'router_ids' => [$otherRouter->id],
+        ])->assertStatus(422)->assertJsonValidationErrors(['router_ids'], 'data');
+    }
+
     /**
      * @param  array<string, mixed>  $overrides
      */
@@ -272,6 +357,21 @@ class PackageApiTest extends TestCase
             ->json('data.id');
 
         return InternetPlan::query()->findOrFail($id);
+    }
+
+    private function router(?Company $company = null, ?User $owner = null): NetworkDevice
+    {
+        $company ??= $this->company;
+        $owner ??= $this->owner;
+
+        return app(RouterService::class)->create($company, [
+            'gateway_type' => NetworkDevice::GATEWAY_RUIJIE,
+            'name' => 'Router '.Str::upper(Str::random(6)),
+            'lan_ip' => '192.168.0.144',
+            'gateway_id' => Str::lower(Str::random(12)),
+            'wifidog_port' => 2060,
+            'status' => 'active',
+        ], $owner)->fresh();
     }
 
     private function sale(InternetPlan $plan, int $amount, Carbon $recognizedAt): void

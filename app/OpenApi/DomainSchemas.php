@@ -68,6 +68,8 @@ use OpenApi\Attributes as OA;
         new OA\Property(property: 'status', type: 'string', enum: ['active', 'inactive', 'draft'], example: 'active'),
         new OA\Property(property: 'sort_order', type: 'integer', example: 1, description: 'Portal ordering (ascending)'),
         new OA\Property(property: 'visible_on_portal', type: 'boolean', example: true),
+        new OA\Property(property: 'station_ids', type: 'array', items: new OA\Items(type: 'integer'), example: [3], description: 'Optional station scoping. Empty = company-wide.'),
+        new OA\Property(property: 'router_ids', type: 'array', items: new OA\Items(type: 'integer'), example: [7], description: 'Optional router scoping. Empty = company-wide.'),
         new OA\Property(property: 'sold', type: 'integer', example: 42, nullable: true, description: 'Present on list rows: recognised sales, all time'),
         new OA\Property(property: 'revenue', type: 'number', example: 42000, nullable: true, description: 'Present on list rows: recognised revenue, all time'),
         new OA\Property(property: 'last_sold_at', type: 'string', format: 'date-time', nullable: true, description: 'Present on list rows'),
@@ -257,19 +259,19 @@ use OpenApi\Attributes as OA;
         new OA\Property(property: 'mobile_money', type: 'number', example: 1000),
         new OA\Property(property: 'voucher', type: 'number', example: 3000),
         new OA\Property(property: 'mobile_money_count', type: 'integer', example: 1),
-            new OA\Property(property: 'voucher_count', type: 'integer', example: 2),
-        ]
-    )]
-    #[OA\Schema(
-        schema: 'DashboardProfitPeriod',
-        description: 'Income − recorded expenses for the period, in the platform currency.',
-        properties: [
-            new OA\Property(property: 'income', type: 'number', example: 4000),
-            new OA\Property(property: 'expenses', type: 'number', example: 5000),
-            new OA\Property(property: 'net', type: 'number', example: -1000),
-            new OA\Property(property: 'margin', type: 'number', nullable: true, example: -25),
-        ]
-    )]
+        new OA\Property(property: 'voucher_count', type: 'integer', example: 2),
+    ]
+)]
+#[OA\Schema(
+    schema: 'DashboardProfitPeriod',
+    description: 'Income − recorded expenses for the period, in the platform currency.',
+    properties: [
+        new OA\Property(property: 'income', type: 'number', example: 4000),
+        new OA\Property(property: 'expenses', type: 'number', example: 5000),
+        new OA\Property(property: 'net', type: 'number', example: -1000),
+        new OA\Property(property: 'margin', type: 'number', nullable: true, example: -25),
+    ]
+)]
 #[OA\Schema(
     schema: 'DashboardData',
     properties: [

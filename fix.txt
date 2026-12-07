@@ -1,0 +1,215 @@
+root@65.21.184.61:/www# sudo wg show
+interface: wg0
+  public key: vK7V8d5OAGD4roZd2Xz1iNWI7csAi2duo9qte7pIJR0=
+  private key: (hidden)
+  listening port: 51820
+
+peer: 0MO6lnrlCNuF+Qs19tgviMU5Vk6/JaQBhdIw9Q91WVQ=
+  endpoint: 41.222.179.224:47834
+  allowed ips: 10.20.0.2/32
+  latest handshake: 28 seconds ago
+  transfer: 290.52 MiB received, 106.10 MiB sent
+
+peer: 7En5lInhmKeFPbco3Ivr4xfkD1yrErw5lXNKBss6nUQ=
+  endpoint: 154.74.190.126:57243
+  allowed ips: 10.20.0.3/32
+  latest handshake: 1 minute, 50 seconds ago
+  transfer: 44.86 KiB received, 2.06 MiB sent
+root@65.21.184.61:/www# ping -c 3 10.20.0.3
+PING 10.20.0.3 (10.20.0.3) 56(84) bytes of data.
+
+--- 10.20.0.3 ping statistics ---
+3 packets transmitted, 0 received, 100% packet loss, time 2066ms
+
+root@65.21.184.61:/www# 
+
+
+admin@MikroTik] > /interface wireguard print detail
+Flags: X - disabled; R - running 
+ 0  R name="wg-waifai" mtu=1420 listen-port=13231 private-key="GF20YbvptvTrEmi5Jwb/tVF61b5IjRDN2yUx0GxAJXI=" 
+      public-key="7En5lInhmKeFPbco3Ivr4xfkD1yrErw5lXNKBss6nUQ=" 
+[admin@MikroTik] > /interface wireguard peers print detail
+Flags: X - disabled; D - dynamic 
+ 0    ;;; WaiFai VPS
+      interface=wg-waifai name="peer1" public-key="vK7V8d5OAGD4roZd2Xz1iNWI7csAi2duo9qte7pIJR0=" private-key="" endpoint-address=65.21.184.61 
+      endpoint-port=51820 current-endpoint-address=65.21.184.61 current-endpoint-port=51820 allowed-address=10.20.0.1/32 preshared-key="" 
+      persistent-keepalive=25s client-endpoint="" rx=58.3KiB tx=9.3KiB last-handshake=9s 
+[admin@MikroTik] > /ip address print
+Flags: D - DYNAMIC
+Columns: ADDRESS, NETWORK, INTERFACE
+#   ADDRESS            NETWORK       INTERFACE
+;;; defconf
+0   192.168.88.1/24    192.168.88.0  bridge   
+;;; WaiFai VPS tunnel
+1   10.20.0.3/32       10.20.0.3     wg-waifai
+;;; WaiFai customer gateway
+2   192.168.50.1/24    192.168.50.0  ether5   
+3 D 192.168.10.109/24  192.168.10.0  ether1
+
+
+[admin@MikroTik] > /ip firewall filter add chain=input action=accept in-interface=wg-waifai place-before=0 comment="WaiFai WG"
+[admin@MikroTik] > /ip firewall filter print where chain=input
+Flags: X - disabled, I - invalid; D - dynamic 
+29    ;;; WaiFai WG
+      chain=input action=accept in-interface=wg-waifai 
+
+ 3  D chain=input action=jump jump-target=hs-input hotspot=from-client 
+
+ 4  D chain=input action=drop protocol=tcp hotspot=!from-client dst-port=64872-64875 
+
+15    ;;; WaiFai customer DHCP
+      chain=input action=accept protocol=udp in-interface=ether5 dst-port=67 
+
+16    ;;; WaiFai customer DNS UDP
+      chain=input action=accept protocol=udp in-interface=ether5 dst-port=53 
+
+17    ;;; WaiFai customer DNS TCP
+      chain=input action=accept protocol=tcp in-interface=ether5 dst-port=53 
+
+18    ;;; defconf: accept established,related,untracked
+      chain=input action=accept connection-state=established,related,untracked 
+
+19    ;;; defconf: drop invalid
+      chain=input action=drop connection-state=invalid 
+
+20    ;;; defconf: accept ICMP
+      chain=input action=accept protocol=icmp 
+
+21    ;;; defconf: accept to local loopback (for CAPsMAN)
+      chain=input action=accept dst-address=127.0.0.1 
+
+22    ;;; defconf: drop all not coming from LAN
+      chain=input action=drop in-interface-list=!LAN 
+[admin@MikroTik] > 
+
+[admin@MikroTik] > /ping 10.20.0.1 count=3
+  SEQ HOST                                     SIZE TTL TIME       STATUS                                                                                   
+    0 10.20.0.1                                                    timeout                                                                                  
+    1 10.20.0.1                                                    timeout                                                                                  
+    2 10.20.0.1                                                    timeout                                                                                  
+    sent=3 received=0 packet-loss=100% 
+
+[admin@MikroTik] >
+
+Last login: Thu Dec  3 10:39:38 2026 from 154.74.190.126
+root@ubuntu-4gb-hel1-2:~# ping -c 3 10.20.0.3
+PING 10.20.0.3 (10.20.0.3) 56(84) bytes of data.
+
+--- 10.20.0.3 ping statistics ---
+3 packets transmitted, 0 received, 100% packet loss, time 2080ms
+
+
+root@ubuntu-4gb-hel1-2:~# sudo cat /etc/wireguard/wg0.conf
+[Interface] 
+Address = 10.20.0.1/24 
+ListenPort = 51820 
+PrivateKey = 6IkmqtU28P98i/QAyTWp385xuIkzucLs4RVXZZKPcHA= 
+
+[Peer] 
+PublicKey = 0MO6lnrlCNuF+Qs19tgviMU5Vk6/JaQBhdIw9Q91WVQ=
+AllowedIPs = 10.20.0.2/32
+
+[Peer]
+# WaiFai hEX S
+PublicKey = 7En5lInhmKeFPbco3Ivr4xfkD1yrErw5lXNKBss6nUQ=
+AllowedIPs = 10.20.0.3/32
+root@ubuntu-4gb-hel1-2:~#
+
+root@ubuntu-4gb-hel1-2:~# ping -c 3 10.20.0.2
+PING 10.20.0.2 (10.20.0.2) 56(84) bytes of data.
+64 bytes from 10.20.0.2: icmp_seq=1 ttl=64 time=532 ms
+64 bytes from 10.20.0.2: icmp_seq=2 ttl=64 time=241 ms
+64 bytes from 10.20.0.2: icmp_seq=3 ttl=64 time=340 ms
+
+--- 10.20.0.2 ping statistics ---
+3 packets transmitted, 3 received, 0% packet loss, time 2001ms
+rtt min/avg/max/mdev = 241.338/371.128/531.729/120.536 ms
+root@ubuntu-4gb-hel1-2:~# ip -brief addr show wg0
+wg0              UNKNOWN        10.20.0.1/24 
+root@ubuntu-4gb-hel1-2:~# 
+
+
+root@ubuntu-4gb-hel1-2:~# timeout 8 tcpdump -ni wg0 icmp -w /tmp/w.pcap & sleep 1; ping -c 3 10.20.0.3; sleep 2; wait; echo '--- capture ---'; tcpdump -nr /tmp/w.pcap
+[1] 1279610
+tcpdump: listening on wg0, link-type RAW (Raw IP), snapshot length 262144 bytes
+PING 10.20.0.3 (10.20.0.3) 56(84) bytes of data.
+3 packets captured
+3 packets received by filter
+0 packets dropped by kernel
+
+--- 10.20.0.3 ping statistics ---
+3 packets transmitted, 0 received, 100% packet loss, time 2046ms
+
+[1]+  Exit 124                   timeout 8 tcpdump -ni wg0 icmp -w /tmp/w.pcap
+--- capture ---
+reading from file /tmp/w.pcap, link-type RAW (Raw IP), snapshot length 262144
+10:51:57.474593 IP 10.20.0.1 > 10.20.0.3: ICMP echo request, id 24076, seq 1, length 64
+10:51:58.496626 IP 10.20.0.1 > 10.20.0.3: ICMP echo request, id 24076, seq 2, length 64
+10:51:59.520782 IP 10.20.0.1 > 10.20.0.3: ICMP echo request, id 24076, seq 3, length 64
+root@ubuntu-4gb-hel1-2:~#
+
+[admin@MikroTik] > /ip route print where dst-address~"10.20"
+Flags: D - DYNAMIC; A - ACTIVE; c - CONNECT
+Columns: DST-ADDRESS, GATEWAY, ROUTING-TABLE, DISTANCE
+    DST-ADDRESS   GATEWAY    ROUTING-TABLE  DISTANCE
+DAc 10.20.0.3/32  wg-waifai  main                  0
+[admin@MikroTik] > 
+
+[admin@MikroTik] > /tool ping 10.20.0.1 count=3 src-address=10.20.0.3
+  SEQ HOST                                     SIZE TTL TIME       STATUS                                                                                   
+    0 10.20.0.1                                                    timeout                                                                                  
+    1 10.20.0.1                                                    timeout                                                                                  
+    2 10.20.0.1                                                    timeout                                                                                  
+    sent=3 received=0 packet-loss=100% 
+
+[admin@MikroTik] >
+
+[admin@MikroTik] > /ping 10.20.0.1 count=3
+  SEQ HOST                                     SIZE TTL TIME       STATUS                                                                                   
+    0 10.20.0.1                                  56  64 221ms957us
+    1 10.20.0.1                                  56  64 232ms902us
+    2 10.20.0.1                                  56  64 222ms756us
+    sent=3 received=3 packet-loss=0% min-rtt=221ms957us avg-rtt=225ms871us max-rtt=232ms902us 
+
+[admin@MikroTik] >
+root@ubuntu-4gb-hel1-2:~# ping -c 3 10.20.0.3
+PING 10.20.0.3 (10.20.0.3) 56(84) bytes of data.
+64 bytes from 10.20.0.3: icmp_seq=1 ttl=64 time=224 ms
+64 bytes from 10.20.0.3: icmp_seq=2 ttl=64 time=223 ms
+64 bytes from 10.20.0.3: icmp_seq=3 ttl=64 time=226 ms
+
+--- 10.20.0.3 ping statistics ---
+3 packets transmitted, 3 received, 0% packet loss, time 2002ms
+rtt min/avg/max/mdev = 222.747/224.412/226.321/1.469 ms
+root@ubuntu-4gb-hel1-2:~#
+
+
+
+root@ubuntu-4gb-hel1-2:~# curl -u 'admin:admin$$001' http://10.20.0.3/rest/system/resource
+{"architecture-name":"arm","bad-blocks":"0","board-name":"hEX S","build-time":"2026-01-30 09:17:54","cpu":"ARM","cpu-count":"2","cpu-load":"0","factory-software":"7.20","free-hdd-space":"109379584","free-memory":"466448384","platform":"MikroTik","total-hdd-space":"134217728","total-memory":"536870912","uptime":"1h26m35s","version":"7.20.8 (long-term)","write-sect-since-reboot":"184","wriroot@ubuntu-4gb-hel1-2:~# 
+
+[admin@MikroTik] > /ip service print
+Flags: D - DYNAMIC
+Columns: NAME, PORT, PROTO, CERTIFICATE, VRF, MAX-SESSIONS
+ #   NAME                  PORT  PROTO  CERTIFICATE  VRF   MAX-SESSIONS
+ 0   ftp                     21  tcp                 main            20
+ 1   ssh                     22  tcp                 main            20
+ 2   telnet                  23  tcp                 main            20
+ 3 D resolver                53  tcp                                   
+ 4 D resolver                53  udp                                   
+ 5 D dhcp                    67  udp                                   
+ 6 D dhcpclient              68  udp                                   
+ 7   www                     80  tcp                 main            20
+ 8   www-ssl                443  tcp    none         main            20
+ 9 D discover              5678  udp                                   
+10   winbox                8291  tcp                 main            20
+11   api                   8728  tcp                 main            20
+12   api-ssl               8729  tcp    none         main            20
+13 D wireguard-wg-waifai  13231  udp                                   
+14 D resolver             64872  tcp                                   
+15 D resolver             64872  udp                                   
+16 D hotspot              64873  tcp                                   
+17 D wproxy               64874  tcp                                   
+18 D wproxy               64875  tcp                                   
+[admin@MikroTik] > /ip service set www disabled=no port=80 address=10.20.0.0/24
+[admin@MikroTik] > 

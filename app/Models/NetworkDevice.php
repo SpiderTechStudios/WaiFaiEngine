@@ -4,6 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
@@ -97,6 +98,18 @@ class NetworkDevice extends Model
     public function networkStation(): BelongsTo
     {
         return $this->belongsTo(NetworkStation::class);
+    }
+
+    public function routerPlans(): HasMany
+    {
+        return $this->hasMany(RouterPlan::class);
+    }
+
+    public function internetPlans(): BelongsToMany
+    {
+        return $this->belongsToMany(InternetPlan::class, 'router_plans')
+            ->withPivot(['company_id', 'status'])
+            ->withTimestamps();
     }
 
     public function connectionMappings(): HasMany

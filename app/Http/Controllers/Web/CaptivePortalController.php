@@ -7,6 +7,7 @@ use App\Models\CaptiveSession;
 use App\Models\Company;
 use App\Models\InternetPlan;
 use App\Models\NetworkDevice;
+use App\Models\RouterPlan;
 use App\Models\StationPlan;
 use App\Services\CaptiveSessionService;
 use App\Services\OfferService;
@@ -68,8 +69,15 @@ class CaptivePortalController extends Controller
     }
 
     /**
-     * Active plans for the company. When the router's station has specific
-     * plans, only those are offered; otherwise all active company plans.
+     * Active plans for the company, resolved most-specific-first:
+     *
+     *   1. plans assigned to this router (router_plans)
+     *   2. else plans assigned to the router's station (station_plans)
+     *   3. else plans that are not assigned to any station or router
+     *      (company-wide / "global")
+     *
+     * A package with no station or router assignment is therefore available
+     * everywhere, and a scoped package never leaks to another router.
      *
      * @return Collection<int, InternetPlan>
      */
@@ -79,7 +87,22 @@ class CaptivePortalController extends Controller
             ->where('company_id', $company->id)
             ->visibleOnPortal();
 
-        if ($router && $router->network_station_id) {
+        // Without a router we cannot resolve a scope; show all active plans.
+        if (! $router) {
+            return $query->ordered()->get();
+        }
+
+        $routerPlanIds = RouterPlan::query()
+            ->where('company_id', $company->id)
+            ->where('network_device_id', $router->id)
+            ->where('status', 'active')
+            ->pluck('internet_plan_id');
+
+        if ($routerPlanIds->isNotEmpty()) {
+            return $query->whereIn('id', $routerPlanIds)->ordered()->get();
+        }
+
+        if ($router->network_station_id) {
             $stationPlanIds = StationPlan::query()
                 ->where('company_id', $company->id)
                 ->where('network_station_id', $router->network_station_id)
@@ -87,8 +110,26 @@ class CaptivePortalController extends Controller
                 ->pluck('internet_plan_id');
 
             if ($stationPlanIds->isNotEmpty()) {
-                $query->whereIn('id', $stationPlanIds);
+                return $query->whereIn('id', $stationPlanIds)->ordered()->get();
             }
+        }
+
+        // Fall back to company-wide plans only, so scoped plans do not leak.
+        $assignedIds = StationPlan::query()
+            ->where('company_id', $company->id)
+            ->where('status', 'active')
+            ->pluck('internet_plan_id')
+            ->merge(
+                RouterPlan::query()
+                    ->where('company_id', $company->id)
+                    ->where('status', 'active')
+                    ->pluck('internet_plan_id')
+            )
+            ->unique()
+            ->values();
+
+        if ($assignedIds->isNotEmpty()) {
+            $query->whereNotIn('id', $assignedIds);
         }
 
         return $query->ordered()->get();

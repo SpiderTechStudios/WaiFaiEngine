@@ -18,7 +18,9 @@ class PackageController extends Controller
     {
         $company = $this->currentCompany();
 
-        $query = InternetPlan::query()->where('company_id', $company->id);
+        $query = InternetPlan::query()
+            ->where('company_id', $company->id)
+            ->with(['networkStations', 'networkDevices']);
 
         $status = strtolower((string) $request->query('status', ''));
         if ($status !== '' && $status !== 'all' && in_array($status, InternetPlan::STATUSES, true)) {
@@ -63,6 +65,7 @@ class PackageController extends Controller
     public function store(StorePackageRequest $request): JsonResponse
     {
         $package = $this->packageService->create($this->currentCompany(), $request->validated(), $request->user());
+        $package->load(['networkStations', 'networkDevices']);
 
         return $this->success((new PackageResource($package))->resolve(), 'Package created', 201);
     }
@@ -70,6 +73,7 @@ class PackageController extends Controller
     public function show(InternetPlan $package): JsonResponse
     {
         $this->assertCompany($package->company_id);
+        $package->load(['networkStations', 'networkDevices']);
 
         return $this->success((new PackageResource($package))->resolve(), 'Package retrieved');
     }
@@ -78,6 +82,7 @@ class PackageController extends Controller
     {
         $this->assertCompany($package->company_id);
         $package = $this->packageService->update($package, $request->validated(), $request->user());
+        $package->load(['networkStations', 'networkDevices']);
 
         return $this->success((new PackageResource($package))->resolve(), 'Package updated');
     }
@@ -86,6 +91,7 @@ class PackageController extends Controller
     {
         $this->assertCompany($package->company_id);
         $copy = $this->packageService->duplicate($package, $request->user());
+        $copy->load(['networkStations', 'networkDevices']);
 
         return $this->success((new PackageResource($copy))->resolve(), 'Package duplicated', 201);
     }

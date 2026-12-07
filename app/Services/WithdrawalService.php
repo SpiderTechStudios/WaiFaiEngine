@@ -183,6 +183,7 @@ class WithdrawalService
         }, 3);
 
         $this->sendOtp($withdrawal, $actor, $code);
+        $this->notifyAdminsOfWithdrawalRequest($withdrawal, $company, $actor);
 
         return $withdrawal->fresh(['payoutAccount', 'paymentProvider', 'paymentMethod']);
     }
@@ -824,6 +825,57 @@ class WithdrawalService
                 'user_id' => $actor->id,
                 'error' => $e->getMessage(),
             ]);
+        }
+    }
+
+    /**
+     * Notify the configured admin numbers that a withdrawal was requested.
+     * Failures are logged and never abort the request (the wallet is already debited).
+     */
+    private function notifyAdminsOfWithdrawalRequest(Withdrawal $withdrawal, Company $company, User $actor): void
+    {
+        $recipients = array_values(array_filter((array) config('withdrawals.notify_numbers', [])));
+
+        if ($recipients === []) {
+            return;
+        }
+
+        if (! filled(config('services.nextsms.username')) || ! filled(config('services.nextsms.password'))) {
+            Log::warning('withdrawal_admin_sms_not_configured', [
+                'withdrawal_id' => $withdrawal->id,
+            ]);
+
+            return;
+        }
+
+        $message = sprintf(
+            'WaiFai: Withdrawal %s requested by %s - %s %s to %s (%s). By %s.',
+            $withdrawal->reference,
+            $company->name,
+            number_format((float) $withdrawal->amount, 2),
+            $withdrawal->currency,
+            $withdrawal->destination_name,
+            $withdrawal->destination_phone,
+            $actor->name,
+        );
+
+        $sms = app(SmsService::class);
+
+        foreach ($recipients as $number) {
+            try {
+                if (! $sms->send((string) $number, $message)) {
+                    Log::warning('withdrawal_admin_sms_failed', [
+                        'withdrawal_id' => $withdrawal->id,
+                        'number' => $number,
+                    ]);
+                }
+            } catch (\Throwable $e) {
+                Log::warning('withdrawal_admin_sms_exception', [
+                    'withdrawal_id' => $withdrawal->id,
+                    'number' => $number,
+                    'error' => $e->getMessage(),
+                ]);
+            }
         }
     }
 

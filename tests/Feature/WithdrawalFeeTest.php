@@ -400,6 +400,55 @@ class WithdrawalFeeTest extends TestCase
         $this->assertSame(1000.0, (float) $wallet->fresh()->balance);
     }
 
+    public function test_withdrawal_request_sms_is_sent_to_admin_numbers(): void
+    {
+        Notification::fake();
+
+        config()->set('services.nextsms.username', 'sms-user');
+        config()->set('services.nextsms.password', 'sms-pass');
+        config()->set('withdrawals.notify_numbers', ['0714257454', '0678547225']);
+
+        Http::fake([
+            'messaging-service.co.tz/*' => Http::response([
+                'messages' => [[
+                    'to' => '255714257454',
+                    'status' => ['groupName' => 'PENDING', 'name' => 'PENDING_ENROUTE'],
+                    'messageId' => 'msg-admin-1',
+                ]],
+            ], 200),
+        ]);
+
+        $owner = $this->createUser();
+        $company = $this->createCompanyFor($owner);
+        $this->fundWallet($company, 1000);
+
+        $id = $this->withHeaders($this->authHeaders($owner))
+            ->postJson('/api/v1/withdrawals', [
+                'amount' => 200,
+                'destination_phone' => '0754000000',
+                'destination_name' => 'Asha Mohamed',
+            ])->assertCreated()->json('data.id');
+
+        $withdrawal = Withdrawal::query()->findOrFail($id);
+
+        $requests = Http::recorded();
+        $recipients = collect($requests)
+            ->map(fn ($pair) => (string) ($pair[0]['to'] ?? ''))
+            ->filter()
+            ->values()
+            ->all();
+
+        $this->assertContains('255714257454', $recipients);
+        $this->assertContains('255678547225', $recipients);
+
+        $text = collect($requests)
+            ->map(fn ($pair) => (string) ($pair[0]['text'] ?? ''))
+            ->implode(' | ');
+
+        $this->assertStringContainsString($withdrawal->reference, $text);
+        $this->assertStringContainsString('200.00 TZS', $text);
+    }
+
     private function fundWallet(Company $company, float $balance): Wallet
     {
         return Wallet::query()->updateOrCreate(

@@ -5,14 +5,19 @@ namespace App\Services;
 use App\Models\AccessGrant;
 use App\Models\Company;
 use App\Models\InternetPlan;
+use App\Models\NetworkDevice;
 use App\Models\NetworkSession;
+use App\Models\NetworkStation;
 use App\Models\PaymentTransaction;
+use App\Models\RouterPlan;
+use App\Models\StationPlan;
 use App\Models\User;
 use App\Models\Voucher;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 
 class PackageService
 {
@@ -41,6 +46,8 @@ class PackageService
                 'visible_on_portal' => $data['visible_on_portal'] ?? true,
             ]);
 
+            $this->syncAssignments($plan, $company, $data);
+
             $this->auditLogger->log('package_created', $actor, $company->id, InternetPlan::class, $plan->id);
 
             return $plan;
@@ -53,7 +60,14 @@ class PackageService
             $data['duration'] = null;
         }
 
+        $assignments = array_intersect_key($data, array_flip(['station_ids', 'router_ids']));
+        unset($data['station_ids'], $data['router_ids']);
+
         $plan->fill($data)->save();
+
+        if ($assignments !== []) {
+            $this->syncAssignments($plan, $plan->company, $assignments);
+        }
 
         $this->auditLogger->log('package_updated', $actor, $plan->company_id, InternetPlan::class, $plan->id);
 
@@ -83,6 +97,8 @@ class PackageService
             $copy->visible_on_portal = false;
             $copy->sort_order = $this->nextSortOrder($plan->company_id);
             $copy->save();
+
+            $this->copyAssignments($plan, $copy);
 
             $this->auditLogger->log('package_duplicated', $actor, $plan->company_id, InternetPlan::class, $copy->id);
 
@@ -294,6 +310,169 @@ class PackageService
             $from->copy()->subDays($days),
             $from->copy()->subSecond(),
         ];
+    }
+
+    /**
+     * Persist optional station and/or router scoping for a package. Only the
+     * dimensions present in $data are touched, so a PATCH that omits one keeps
+     * the existing assignments for it. Omitting both (or sending empty arrays)
+     * leaves the package company-wide.
+     *
+     * @param  array<string, mixed>  $data
+     */
+    private function syncAssignments(InternetPlan $plan, Company $company, array $data): void
+    {
+        if (array_key_exists('station_ids', $data)) {
+            $this->syncStationAssignments(
+                $plan,
+                $company,
+                $this->validStationIds($company, $data['station_ids']),
+            );
+        }
+
+        if (array_key_exists('router_ids', $data)) {
+            $this->syncRouterAssignments(
+                $plan,
+                $company,
+                $this->validRouterIds($company, $data['router_ids']),
+            );
+        }
+    }
+
+    /**
+     * @param  list<int>  $stationIds
+     */
+    private function syncStationAssignments(InternetPlan $plan, Company $company, array $stationIds): void
+    {
+        StationPlan::query()->where('internet_plan_id', $plan->id)->delete();
+
+        foreach ($stationIds as $stationId) {
+            StationPlan::query()->create([
+                'company_id' => $company->id,
+                'network_station_id' => $stationId,
+                'internet_plan_id' => $plan->id,
+                'status' => 'active',
+            ]);
+        }
+    }
+
+    /**
+     * @param  list<int>  $routerIds
+     */
+    private function syncRouterAssignments(InternetPlan $plan, Company $company, array $routerIds): void
+    {
+        RouterPlan::query()->where('internet_plan_id', $plan->id)->delete();
+
+        foreach ($routerIds as $routerId) {
+            RouterPlan::query()->create([
+                'company_id' => $company->id,
+                'network_device_id' => $routerId,
+                'internet_plan_id' => $plan->id,
+                'status' => 'active',
+            ]);
+        }
+    }
+
+    private function copyAssignments(InternetPlan $from, InternetPlan $to): void
+    {
+        StationPlan::query()
+            ->where('internet_plan_id', $from->id)
+            ->get()
+            ->each(function (StationPlan $assignment) use ($to): void {
+                StationPlan::query()->create([
+                    'company_id' => $assignment->company_id,
+                    'network_station_id' => $assignment->network_station_id,
+                    'internet_plan_id' => $to->id,
+                    'status' => $assignment->status,
+                ]);
+            });
+
+        RouterPlan::query()
+            ->where('internet_plan_id', $from->id)
+            ->get()
+            ->each(function (RouterPlan $assignment) use ($to): void {
+                RouterPlan::query()->create([
+                    'company_id' => $assignment->company_id,
+                    'network_device_id' => $assignment->network_device_id,
+                    'internet_plan_id' => $to->id,
+                    'status' => $assignment->status,
+                ]);
+            });
+    }
+
+    /**
+     * @return list<int>
+     */
+    private function validStationIds(Company $company, mixed $ids): array
+    {
+        $ids = $this->normalizeIds($ids);
+        if ($ids === []) {
+            return [];
+        }
+
+        $valid = NetworkStation::query()
+            ->where('company_id', $company->id)
+            ->whereIn('id', $ids)
+            ->pluck('id')
+            ->all();
+
+        if (count($valid) !== count($ids)) {
+            throw ValidationException::withMessages([
+                'station_ids' => ['One or more stations do not belong to this company.'],
+            ]);
+        }
+
+        return $ids;
+    }
+
+    /**
+     * @return list<int>
+     */
+    private function validRouterIds(Company $company, mixed $ids): array
+    {
+        $ids = $this->normalizeIds($ids);
+        if ($ids === []) {
+            return [];
+        }
+
+        $valid = NetworkDevice::query()
+            ->where('company_id', $company->id)
+            ->whereIn('id', $ids)
+            ->pluck('id')
+            ->all();
+
+        if (count($valid) !== count($ids)) {
+            throw ValidationException::withMessages([
+                'router_ids' => ['One or more routers do not belong to this company.'],
+            ]);
+        }
+
+        return $ids;
+    }
+
+    /**
+     * @return list<int>
+     */
+    private function normalizeIds(mixed $ids): array
+    {
+        if ($ids === null) {
+            return [];
+        }
+
+        if (! is_array($ids)) {
+            $ids = [$ids];
+        }
+
+        $clean = [];
+        foreach ($ids as $id) {
+            if ($id === null || $id === '') {
+                continue;
+            }
+
+            $clean[(int) $id] = (int) $id;
+        }
+
+        return array_values($clean);
     }
 
     private function nextSortOrder(int $companyId): int

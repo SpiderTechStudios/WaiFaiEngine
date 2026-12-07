@@ -98,6 +98,18 @@ class InternetPlan extends Model
             ->withTimestamps();
     }
 
+    public function routerPlans(): HasMany
+    {
+        return $this->hasMany(RouterPlan::class);
+    }
+
+    public function networkDevices(): BelongsToMany
+    {
+        return $this->belongsToMany(NetworkDevice::class, 'router_plans')
+            ->withPivot(['company_id', 'status'])
+            ->withTimestamps();
+    }
+
     public function vouchers(): HasMany
     {
         return $this->hasMany(Voucher::class);
