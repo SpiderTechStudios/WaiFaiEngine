@@ -183,7 +183,6 @@ class WithdrawalService
         }, 3);
 
         $this->sendOtp($withdrawal, $actor, $code);
-        $this->notifyAdminsOfWithdrawalRequest($withdrawal, $company, $actor);
 
         return $withdrawal->fresh(['payoutAccount', 'paymentProvider', 'paymentMethod']);
     }
@@ -267,6 +266,8 @@ class WithdrawalService
             Withdrawal::class,
             $withdrawal->id,
         );
+
+        $this->notifyAdminsOfWithdrawalConfirmation($withdrawal, $company, $actor);
 
         return $withdrawal->fresh(['payoutAccount', 'paymentProvider', 'paymentMethod']);
     }
@@ -789,26 +790,32 @@ class WithdrawalService
 
     private function sendOtp(Withdrawal $withdrawal, User $actor, string $code): void
     {
-        $channel = $this->resolveOtpChannel($actor);
+        $channels = [];
 
-        if ($channel === 'sms') {
-            $expires = $withdrawal->otp_expires_at?->toDateTimeString() ?? '';
+        if (filled($actor->phone)) {
+            try {
+                $expires = $withdrawal->otp_expires_at?->toDateTimeString() ?? '';
 
-            $message = 'WaiFai withdrawal code: '.$code
-                .'. Net '.number_format((float) $withdrawal->net_amount, 2).' '.$withdrawal->currency
-                .' to '.$withdrawal->destination_phone
-                .'. Expires '.$expires.'.';
+                $message = 'WaiFai withdrawal code: '.$code
+                    .'. Net '.number_format((float) $withdrawal->net_amount, 2).' '.$withdrawal->currency
+                    .' to '.$withdrawal->destination_phone
+                    .'. Expires '.$expires.'.';
 
-            if (app(SmsService::class)->sendOtp($actor, (string) $actor->phone, $message)) {
-                $this->recordOtpChannel($withdrawal, 'sms');
-
-                return;
+                if (app(SmsService::class)->sendOtp($actor, (string) $actor->phone, $message)) {
+                    $channels[] = 'sms';
+                } else {
+                    Log::warning('withdrawal_otp_sms_failed', [
+                        'withdrawal_id' => $withdrawal->id,
+                        'user_id' => $actor->id,
+                    ]);
+                }
+            } catch (\Throwable $e) {
+                Log::warning('withdrawal_otp_sms_failed', [
+                    'withdrawal_id' => $withdrawal->id,
+                    'user_id' => $actor->id,
+                    'error' => $e->getMessage(),
+                ]);
             }
-
-            Log::warning('withdrawal_otp_sms_failed_fallback_email', [
-                'withdrawal_id' => $withdrawal->id,
-                'user_id' => $actor->id,
-            ]);
         }
 
         try {
@@ -818,21 +825,25 @@ class WithdrawalService
                 expiresAt: (string) $withdrawal->otp_expires_at?->toDateTimeString(),
             ));
 
-            $this->recordOtpChannel($withdrawal, 'email');
+            $channels[] = 'email';
         } catch (\Throwable $e) {
-            Log::warning('withdrawal_otp_send_failed', [
+            Log::warning('withdrawal_otp_email_failed', [
                 'withdrawal_id' => $withdrawal->id,
                 'user_id' => $actor->id,
                 'error' => $e->getMessage(),
             ]);
         }
+
+        if ($channels !== []) {
+            $this->recordOtpChannel($withdrawal, implode('+', $channels));
+        }
     }
 
     /**
-     * Notify the configured admin numbers that a withdrawal was requested.
-     * Failures are logged and never abort the request (the wallet is already debited).
+     * Notify the configured admin numbers that a withdrawal was confirmed.
+     * Failures are logged and never abort the confirmation (the wallet is already debited).
      */
-    private function notifyAdminsOfWithdrawalRequest(Withdrawal $withdrawal, Company $company, User $actor): void
+    private function notifyAdminsOfWithdrawalConfirmation(Withdrawal $withdrawal, Company $company, User $actor): void
     {
         $recipients = array_values(array_filter((array) config('withdrawals.notify_numbers', [])));
 
@@ -849,10 +860,12 @@ class WithdrawalService
         }
 
         $message = sprintf(
-            'WaiFai: Withdrawal %s requested by %s - %s %s to %s (%s). By %s.',
+            'WaiFai: Withdrawal %s confirmed by %s - requested %s %s, to receive %s %s on %s (%s). By %s.',
             $withdrawal->reference,
             $company->name,
             number_format((float) $withdrawal->amount, 2),
+            $withdrawal->currency,
+            number_format((float) $withdrawal->net_amount, 2),
             $withdrawal->currency,
             $withdrawal->destination_name,
             $withdrawal->destination_phone,
@@ -877,13 +890,6 @@ class WithdrawalService
                 ]);
             }
         }
-    }
-
-    private function resolveOtpChannel(User $actor): string
-    {
-        return $actor->otp_channel === 'sms' && filled($actor->phone)
-            ? 'sms'
-            : 'email';
     }
 
     private function recordOtpChannel(Withdrawal $withdrawal, string $channel): void

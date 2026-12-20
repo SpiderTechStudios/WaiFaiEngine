@@ -123,7 +123,9 @@ class MikroTikTest extends TestCase
 
         Http::assertSent(function ($request): bool {
             return str_contains($request->url(), '/ip/hotspot/user/profile/add')
-                && $request['rate-limit'] === '10M/5M';
+                && $request['rate-limit'] === '10M/5M'
+                && $request['keepalive-timeout'] === 'none'
+                && $request['idle-timeout'] === 'none';
         });
     }
 

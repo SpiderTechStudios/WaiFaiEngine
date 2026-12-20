@@ -9,6 +9,7 @@ use App\Models\PaymentTransaction;
 use App\Models\Wallet;
 use App\Models\Withdrawal;
 use App\Services\PaymentMethodResolver;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use Tests\TestCase;
 
@@ -95,6 +96,8 @@ class PaymentMethodTest extends TestCase
 
     public function test_withdrawal_and_payout_account_store_payment_method_fk(): void
     {
+        Http::fake();
+
         $owner = $this->createUser(['phone' => '0754123456']);
         $company = $this->createCompanyFor($owner);
         $this->fundWallet($company, 1000);

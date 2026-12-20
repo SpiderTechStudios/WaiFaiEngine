@@ -56,7 +56,7 @@ class WithdrawalManualApprovalTest extends TestCase
             ->assertJsonPath('data.status', 'completed')
             ->assertJsonPath('data.requires_approval', false);
 
-        Http::assertNothingSent();
+        Http::assertNotSent(fn ($request) => ! str_contains($request->url(), 'messaging-service.co.tz'));
 
         $withdrawal = Withdrawal::query()->findOrFail($id);
         $this->assertSame(Withdrawal::STATUS_COMPLETED, $withdrawal->status);
@@ -121,6 +121,9 @@ class WithdrawalManualApprovalTest extends TestCase
 
     public function test_manual_approval_requires_otp_confirmation(): void
     {
+        Notification::fake();
+        Http::fake();
+
         $owner = $this->createUser();
         $company = $this->createCompanyFor($owner);
         $wallet = $this->fundWallet($company, 1000);

@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\NetworkDevice;
+use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
 class OperationsTest extends TestCase
@@ -36,6 +37,8 @@ class OperationsTest extends TestCase
 
     public function test_owner_can_manage_routers_packages_vouchers_and_payments(): void
     {
+        Http::fake();
+
         $owner = $this->createUser();
         $this->createCompanyFor($owner);
         $headers = $this->authHeaders($owner);

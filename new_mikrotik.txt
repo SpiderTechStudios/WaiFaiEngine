@@ -202,6 +202,13 @@ can log the client in:
   /ip/hotspot/profile/set [find] login-by=http-pap
   # (also acceptable: http-chap,http-pap)
 
+Hotspot USER profile - REQUIRED to stop idle/keepalive logouts. RouterOS
+defaults keepalive-timeout to 2m, which logs a paid client out after 2
+minutes of being unreachable (phone asleep / power-save / roaming). WaiFai
+creates per-plan user profiles (wf-<company>-<plan>); new ones inherit 2m,
+so disable idle/keepalive logouts on all user profiles:
+  /ip/hotspot/user/profile/set [find] keepalive-timeout=none idle-timeout=none
+
 Walled garden - allow an UNAUTHENTICATED phone to reach the portal + API:
   /ip/hotspot/walled-garden/add dst-host=api.waifai.co.tz action=allow comment="WaiFai portal"
   /ip/hotspot/walled-garden/ip/add action=accept dst-address=65.21.184.61 comment="WaiFai VPS"
@@ -284,6 +291,7 @@ Login form posts but nothing happens on HTTPS portal
 /ip/firewall/filter/add chain=input action=accept in-interface=wg-waifai place-before=0 comment="WaiFai WG"
 /ip/service/set www disabled=no port=80 address=10.20.0.0/24
 /ip/hotspot/profile/set [find] login-by=http-pap
+/ip/hotspot/user/profile/set [find] keepalive-timeout=none idle-timeout=none
 /ip/hotspot/walled-garden/add dst-host=api.waifai.co.tz action=allow comment="WaiFai portal"
 
 # --- on the VPS ---

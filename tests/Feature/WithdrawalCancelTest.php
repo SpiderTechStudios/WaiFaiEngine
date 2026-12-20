@@ -6,10 +6,18 @@ use App\Models\Company;
 use App\Models\Wallet;
 use App\Models\WalletTransaction;
 use App\Models\Withdrawal;
+use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
 class WithdrawalCancelTest extends TestCase
 {
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        Http::fake();
+    }
+
     public function test_owner_can_cancel_pending_withdrawal_and_wallet_is_refunded(): void
     {
         $owner = $this->createUser();

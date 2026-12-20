@@ -14,7 +14,7 @@ return [
     'minimum_net_amount' => (float) env('WITHDRAWAL_MINIMUM_NET_AMOUNT', 1),
 
     /*
-    | Mobile numbers that receive an SMS whenever a withdrawal is requested.
+    | Mobile numbers that receive an SMS whenever a withdrawal is confirmed.
     | Comma-separated in WITHDRAWAL_NOTIFY_NUMBERS (local format is fine).
     */
     'notify_numbers' => array_values(array_filter(array_map(

@@ -54,6 +54,7 @@ class WithdrawalFeeTest extends TestCase
     public function test_withdrawal_request_sends_otp_and_confirm_initiates_payout(): void
     {
         Notification::fake();
+        Http::fake();
 
         $owner = $this->createUser();
         $company = $this->createCompanyFor($owner);
@@ -86,6 +87,13 @@ class WithdrawalFeeTest extends TestCase
         );
 
         $this->assertNotNull($code);
+
+        $withdrawal = Withdrawal::query()->findOrFail($id);
+        $this->assertSame('sms+email', data_get($withdrawal->metadata, 'otp_channel'));
+        $this->assertDatabaseHas('sms_messages', [
+            'provider' => 'nextsms',
+            'recipient' => '255'.substr($owner->phone, 1),
+        ]);
 
         $wrongCode = $code === '000000' ? '111111' : '000000';
 
@@ -122,6 +130,7 @@ class WithdrawalFeeTest extends TestCase
     public function test_admin_can_deny_confirmed_withdrawal_and_refund_wallet(): void
     {
         Notification::fake();
+        Http::fake();
 
         $owner = $this->createUser();
         $company = $this->createCompanyFor($owner);
@@ -174,6 +183,7 @@ class WithdrawalFeeTest extends TestCase
     public function test_non_admin_cannot_approve_or_deny_withdrawal(): void
     {
         Notification::fake();
+        Http::fake();
 
         $owner = $this->createUser();
         $company = $this->createCompanyFor($owner);
@@ -196,6 +206,9 @@ class WithdrawalFeeTest extends TestCase
 
     public function test_withdrawal_cannot_be_approved_before_otp_confirmation(): void
     {
+        Notification::fake();
+        Http::fake();
+
         $owner = $this->createUser();
         $company = $this->createCompanyFor($owner);
         $this->fundWallet($company, 1000);
@@ -252,6 +265,9 @@ class WithdrawalFeeTest extends TestCase
 
     public function test_payout_webhook_marks_withdrawal_completed(): void
     {
+        Notification::fake();
+        Http::fake();
+
         $owner = $this->createUser();
         $company = $this->createCompanyFor($owner);
         $this->fundWallet($company, 1000);
@@ -317,7 +333,7 @@ class WithdrawalFeeTest extends TestCase
             ->assertJsonPath('data.otp_channel.0', 'Add a mobile number to your profile before choosing SMS.');
     }
 
-    public function test_withdrawal_otp_is_sent_by_sms_when_user_prefers_sms(): void
+    public function test_withdrawal_otp_is_sent_by_sms_and_email_at_same_time(): void
     {
         Notification::fake();
 
@@ -335,10 +351,6 @@ class WithdrawalFeeTest extends TestCase
         $company = $this->createCompanyFor($owner);
         $this->fundWallet($company, 1000);
 
-        $this->withHeaders($this->authHeaders($owner))
-            ->patchJson('/api/v1/auth/profile', ['otp_channel' => 'sms'])
-            ->assertOk();
-
         $id = $this->withHeaders($this->authHeaders($owner))
             ->postJson('/api/v1/withdrawals', [
                 'amount' => 200,
@@ -348,14 +360,27 @@ class WithdrawalFeeTest extends TestCase
 
         $withdrawal = Withdrawal::query()->findOrFail($id);
 
-        $this->assertSame('sms', data_get($withdrawal->metadata, 'otp_channel'));
-        Notification::assertNotSentTo($owner, WithdrawalOtpNotification::class);
+        $this->assertSame('sms+email', data_get($withdrawal->metadata, 'otp_channel'));
+
+        $code = null;
+        Notification::assertSentTo(
+            $owner,
+            WithdrawalOtpNotification::class,
+            function (WithdrawalOtpNotification $notification) use (&$code) {
+                $code = $notification->code;
+
+                return true;
+            },
+        );
+        $this->assertNotNull($code);
+
         $this->assertDatabaseHas('sms_messages', [
             'provider' => 'nextsms',
             'recipient' => '255754000000',
             'provider_message_id' => 'msg-otp-1',
         ]);
         $this->assertSame(1, SmsMessage::query()->count());
+        $this->assertStringContainsString($code, (string) SmsMessage::query()->first()->text);
     }
 
     public function test_admin_can_deny_legacy_withdrawal_without_payout_account_or_provider(): void
@@ -400,7 +425,7 @@ class WithdrawalFeeTest extends TestCase
         $this->assertSame(1000.0, (float) $wallet->fresh()->balance);
     }
 
-    public function test_withdrawal_request_sms_is_sent_to_admin_numbers(): void
+    public function test_withdrawal_confirmation_sms_is_sent_to_admin_numbers(): void
     {
         Notification::fake();
 
@@ -429,6 +454,32 @@ class WithdrawalFeeTest extends TestCase
                 'destination_name' => 'Asha Mohamed',
             ])->assertCreated()->json('data.id');
 
+        $initialRecipients = collect(Http::recorded())
+            ->map(fn ($pair) => (string) ($pair[0]['to'] ?? ''))
+            ->filter()
+            ->values()
+            ->all();
+
+        $this->assertContains('255'.substr($owner->phone, 1), $initialRecipients);
+        $this->assertNotContains('255714257454', $initialRecipients);
+        $this->assertNotContains('255678547225', $initialRecipients);
+
+        $code = null;
+
+        Notification::assertSentTo(
+            $owner,
+            WithdrawalOtpNotification::class,
+            function (WithdrawalOtpNotification $notification) use (&$code) {
+                $code = $notification->code;
+
+                return true;
+            },
+        );
+
+        $this->withHeaders($this->authHeaders($owner))
+            ->postJson('/api/v1/withdrawals/'.$id.'/confirm', ['otp' => $code])
+            ->assertOk();
+
         $withdrawal = Withdrawal::query()->findOrFail($id);
 
         $requests = Http::recorded();
@@ -446,7 +497,8 @@ class WithdrawalFeeTest extends TestCase
             ->implode(' | ');
 
         $this->assertStringContainsString($withdrawal->reference, $text);
-        $this->assertStringContainsString('200.00 TZS', $text);
+        $this->assertStringContainsString('requested 200.00 TZS', $text);
+        $this->assertStringContainsString('to receive 200.00 TZS', $text);
     }
 
     private function fundWallet(Company $company, float $balance): Wallet

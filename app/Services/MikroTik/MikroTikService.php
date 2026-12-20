@@ -269,6 +269,8 @@ class MikroTikService
         $payload = [
             'name' => $name,
             'shared-users' => (string) max(1, (int) ($plan->devices_allowed ?: 1)),
+            'keepalive-timeout' => 'none',
+            'idle-timeout' => 'none',
         ];
 
         $rateLimit = $this->rateLimit($plan);
