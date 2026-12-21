@@ -61,6 +61,7 @@ class NetworkDevice extends Model
         'status',
         'last_seen_at',
         'last_synced_at',
+        'offline_notified_at',
     ];
 
     protected $hidden = [
@@ -81,6 +82,7 @@ class NetworkDevice extends Model
             'api_verify_tls' => 'boolean',
             'last_seen_at' => 'datetime',
             'last_synced_at' => 'datetime',
+            'offline_notified_at' => 'datetime',
         ];
     }
 

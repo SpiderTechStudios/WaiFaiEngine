@@ -15,3 +15,4 @@ Schedule::command('enrollments:complete-paid')->everyMinute();
 Schedule::command('access:expire')->everyMinute();
 Schedule::command('mikrotik:sync')->everyMinute();
 Schedule::command('omada:sync')->everyFiveMinutes();
+Schedule::command('routers:notify-offline')->everyMinute();
