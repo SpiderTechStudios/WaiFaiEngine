@@ -1082,9 +1082,26 @@
         renderPackages();
         setState('initial');
 
-        if (PORTAL.gateway_auth_url) {
-            goToGateway(PORTAL.gateway_auth_url);
+        async function maybeResumeCudy() {
+            if (PORTAL.gateway_auth_url) {
+                goToGateway(PORTAL.gateway_auth_url);
+                return;
+            }
+            // Paid Cudy sessions that bounced back after RADIUS fail need a
+            // fresh /logon with the newest chilli challenge.
+            if (PORTAL.gateway_type !== 'cudy' || !PORTAL.session_token) {
+                return;
+            }
+            try {
+                const done = await api('POST', '/api/cudy/session/' + PORTAL.session_token + '/complete');
+                const payload = done && done.data ? done.data : {};
+                if (payload.next_action === 'redirect_gateway' && payload.gateway_auth_url) {
+                    goToGateway(payload.gateway_auth_url);
+                }
+            } catch (e) { /* stay on portal */ }
         }
+
+        maybeResumeCudy();
     </script>
 </body>
 </html>

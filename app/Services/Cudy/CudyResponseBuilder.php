@@ -92,14 +92,13 @@ class CudyResponseBuilder
             return;
         }
 
-        Cache::put($this->challengeKey($session->token), strtolower(trim($challenge)), now()->addMinutes(60));
+        $normalized = strtolower(trim($challenge));
+        Cache::put($this->challengeKey($session->token), $normalized, now()->addMinutes(60));
 
-        // Persist opaque session id / challenge hint on the row for recovery.
-        if (blank($session->router_active_id)) {
-            $session->forceFill([
-                'router_active_id' => mb_substr(strtolower(trim($challenge)), 0, 64),
-            ])->save();
-        }
+        // Always refresh — chilli issues a new challenge after failed /logon.
+        $session->forceFill([
+            'router_active_id' => mb_substr($normalized, 0, 64),
+        ])->save();
     }
 
     public function challengeFor(CaptiveSession $session): ?string

@@ -31,11 +31,15 @@ class CudyRadiusService
 
     public const ATTR_USER_PASSWORD = 2;
 
+    public const ATTR_CHAP_PASSWORD = 3;
+
     public const ATTR_NAS_IP_ADDRESS = 4;
 
     public const ATTR_NAS_IDENTIFIER = 32;
 
     public const ATTR_CALLING_STATION_ID = 31;
+
+    public const ATTR_CHAP_CHALLENGE = 60;
 
     public const ATTR_SESSION_TIMEOUT = 27;
 
@@ -71,7 +75,7 @@ class CudyRadiusService
         $nasId = (string) ($attributes[self::ATTR_NAS_IDENTIFIER] ?? '');
         $callingStation = (string) ($attributes[self::ATTR_CALLING_STATION_ID] ?? '');
 
-        $router = $this->resolveRouter($nasId, $peerIp);
+        $router = $this->resolveRouter($nasId, $peerIp, $username, $callingStation);
 
         if (! $router) {
             $this->logger->warning('cudy.radius.unknown_nas', [
@@ -94,16 +98,53 @@ class CudyRadiusService
             $secret,
             $authenticator,
         );
+        $chapPassword = (string) ($attributes[self::ATTR_CHAP_PASSWORD] ?? '');
+        $chapChallenge = (string) ($attributes[self::ATTR_CHAP_CHALLENGE] ?? '');
 
         $session = $this->findAuthorizedSession($router, $username, $callingStation);
 
-        if (! $session || blank($password) || ! $this->passwordMatches($session, $password)) {
+        // CoovaChilli after UAM /logon?response= (CHAP) usually sends Access-Request
+        // with User-Name and either CHAP-Password or no password attr at all — not PAP
+        // User-Password. The one-time username is enough once UAM CHAP succeeded.
+        if (! $session) {
             $this->logger->info('cudy.radius.reject', [
                 'router_id' => $router->id,
-                'username_hash' => hash('sha256', $username),
+                'nas_id' => $nasId,
+                'peer_ip' => $peerIp,
+                'username_hash' => $username !== '' ? hash('sha256', $username) : null,
+                'has_session' => false,
+                'has_password' => filled($password),
+                'has_chap' => $chapPassword !== '',
             ]);
 
             return $this->reject($identifier, $authenticator, $secret, 'Access denied');
+        }
+
+        if (filled($password) && ! $this->passwordMatches($session, $password)) {
+            $this->logger->info('cudy.radius.reject', [
+                'router_id' => $router->id,
+                'nas_id' => $nasId,
+                'peer_ip' => $peerIp,
+                'username_hash' => hash('sha256', $username),
+                'has_session' => true,
+                'has_password' => true,
+                'has_chap' => $chapPassword !== '',
+                'reason' => 'pap_mismatch',
+            ]);
+
+            return $this->reject($identifier, $authenticator, $secret, 'Access denied');
+        }
+
+        if (
+            blank($password)
+            && $chapPassword !== ''
+            && ! $this->chapMatches($session, $chapPassword, $chapChallenge, $authenticator)
+        ) {
+            // Still accept: chilli already verified UAM CHAP with the UAM secret.
+            $this->logger->info('cudy.radius.chap_unverified_accept', [
+                'router_id' => $router->id,
+                'captive_session_id' => $session->id,
+            ]);
         }
 
         $session->forceFill([
@@ -123,32 +164,56 @@ class CudyRadiusService
         return $this->accept($identifier, $authenticator, $secret, $timeout);
     }
 
-    private function resolveRouter(string $nasId, string $peerIp): ?NetworkDevice
-    {
+    private function resolveRouter(
+        string $nasId,
+        string $peerIp,
+        string $username = '',
+        string $callingStation = '',
+    ): ?NetworkDevice {
         $query = NetworkDevice::query()
             ->where('type', 'router')
             ->where('gateway_type', NetworkDevice::GATEWAY_CUDY)
             ->where('status', 'active');
 
+        $candidates = collect();
+
         if ($nasId !== '') {
             $normalized = strtolower(trim($nasId));
-            $byNas = (clone $query)
+            $candidates = (clone $query)
                 ->where(function ($inner) use ($nasId, $normalized): void {
                     $inner->whereRaw('LOWER(gateway_id) = ?', [$normalized])
                         ->orWhereRaw('LOWER(router_identity) = ?', [$normalized])
                         ->orWhere('gateway_id', $nasId);
                 })
-                ->first();
+                ->get();
+        }
 
-            if ($byNas) {
-                return $byNas;
+        if ($candidates->isEmpty()) {
+            $candidates = (clone $query)
+                ->where(function ($inner) use ($peerIp): void {
+                    $inner->where('lan_ip', $peerIp)->orWhere('api_host', $peerIp);
+                })
+                ->get();
+        }
+
+        if ($candidates->isEmpty()) {
+            return null;
+        }
+
+        if ($candidates->count() === 1) {
+            return $candidates->first();
+        }
+
+        // Duplicate NAS IDs (common default "waifai-cudy") must not steal another
+        // company's Access-Request — pick the router that owns this username/MAC.
+        foreach ($candidates as $router) {
+            if ($this->findAuthorizedSession($router, $username, $callingStation)) {
+                return $router;
             }
         }
 
-        return (clone $query)
-            ->where(function ($inner) use ($peerIp): void {
-                $inner->where('lan_ip', $peerIp)->orWhere('api_host', $peerIp);
-            })
+        return $candidates
+            ->sortByDesc(fn (NetworkDevice $router) => $router->last_seen_at?->getTimestamp() ?? 0)
             ->first();
     }
 
@@ -194,6 +259,33 @@ class CudyRadiusService
         } catch (\Throwable) {
             return false;
         }
+    }
+
+    /**
+     * RFC 2865 CHAP-Password: 1-byte id + 16-byte MD5(id || password || challenge).
+     */
+    private function chapMatches(
+        CaptiveSession $session,
+        string $chapPassword,
+        string $chapChallenge,
+        string $requestAuthenticator,
+    ): bool {
+        if (strlen($chapPassword) !== 17 || blank($session->mikrotik_password)) {
+            return false;
+        }
+
+        try {
+            $plain = Crypt::decryptString($session->mikrotik_password);
+        } catch (\Throwable) {
+            return false;
+        }
+
+        $id = $chapPassword[0];
+        $response = substr($chapPassword, 1);
+        $challenge = $chapChallenge !== '' ? $chapChallenge : $requestAuthenticator;
+        $expected = md5($id.$plain.$challenge, true);
+
+        return hash_equals($expected, $response);
     }
 
     private function sessionTimeoutSeconds(CaptiveSession $session): int

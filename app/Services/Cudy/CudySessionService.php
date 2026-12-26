@@ -33,10 +33,11 @@ class CudySessionService
             'url' => $client['orig_url'] ?? null,
         ]);
 
-        $challenge = $client['challenge'] ?? $client['session_id'] ?? null;
-        $this->responses->rememberChallenge($session, is_string($challenge) ? $challenge : null);
-
-        if (filled($client['session_id'] ?? null) && blank($session->router_active_id)) {
+        // Prefer real CHAP challenge; never fall back to sessionid (different value).
+        $challenge = $client['challenge'] ?? null;
+        if (is_string($challenge) && $challenge !== '') {
+            $this->responses->rememberChallenge($session, $challenge);
+        } elseif (filled($client['session_id'] ?? null) && blank($session->router_active_id)) {
             $session->forceFill([
                 'router_active_id' => mb_substr((string) $client['session_id'], 0, 64),
             ])->save();

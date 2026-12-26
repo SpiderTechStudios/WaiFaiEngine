@@ -5,6 +5,7 @@ namespace App\Services\Cudy;
 use App\Contracts\RouterIntegrationInterface;
 use App\Models\CaptiveSession;
 use App\Models\NetworkDevice;
+use Illuminate\Support\Facades\Crypt;
 
 class CudyRouterDriver implements RouterIntegrationInterface
 {
@@ -41,7 +42,7 @@ class CudyRouterDriver implements RouterIntegrationInterface
 
     public function gatewayAuthRedirectUrl(CaptiveSession $session): ?string
     {
-        $session->loadMissing('networkDevice');
+        $session->loadMissing(['networkDevice', 'accessGrant']);
 
         if (! $session->networkDevice || ! $this->supports($session->networkDevice)) {
             return null;
@@ -50,8 +51,20 @@ class CudyRouterDriver implements RouterIntegrationInterface
         $mode = (string) config('cudy.authorization_mode', 'uam_logon');
 
         if ($mode === 'uam_logon') {
-            // Prefer an already-built complete() URL path; payment poll uses complete().
-            return null;
+            // Returning / post-fail chilli redirects land on /connect with an
+            // already-authenticated session. Rebuild /logon with the latest
+            // challenge so the client is not stuck on the overlay.
+            if ($session->status !== CaptiveSession::STATUS_AUTHENTICATED) {
+                return null;
+            }
+
+            if (! $session->accessGrant?->isUsable()) {
+                return null;
+            }
+
+            $secret = $this->uamSecret($session->networkDevice);
+
+            return $secret ? $this->responses->provisionAndBuildLogonUrl($session, $secret) : null;
         }
 
         if ($mode !== 'http') {
@@ -151,5 +164,18 @@ class CudyRouterDriver implements RouterIntegrationInterface
             'authorization_mode' => (string) config('cudy.authorization_mode'),
             'coa_enabled' => (bool) config('cudy.coa_enabled'),
         ];
+    }
+
+    private function uamSecret(NetworkDevice $router): ?string
+    {
+        if (blank($router->callback_secret)) {
+            return null;
+        }
+
+        try {
+            return Crypt::decryptString((string) $router->callback_secret);
+        } catch (\Throwable) {
+            return null;
+        }
     }
 }
