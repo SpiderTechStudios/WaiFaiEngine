@@ -84,6 +84,7 @@ class CudyRadiusServiceTest extends TestCase
         $this->assertNotNull($response);
         $this->assertSame(CudyRadiusService::CODE_ACCESS_ACCEPT, ord($response[0]));
         $this->assertNotNull($session->fresh()->router_authorized_at);
+        $this->assertNotNull($router->fresh()->last_seen_at);
     }
 
     public function test_unknown_credentials_are_rejected(): void
@@ -110,6 +111,7 @@ class CudyRadiusServiceTest extends TestCase
 
         $this->assertNotNull($response);
         $this->assertSame(CudyRadiusService::CODE_ACCESS_REJECT, ord($response[0]));
+        $this->assertNotNull($router->fresh()->last_seen_at);
     }
 
     private function buildAccessRequest(

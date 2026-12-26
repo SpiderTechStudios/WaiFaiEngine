@@ -87,6 +87,8 @@ class CudyRadiusService
             return $this->reject($identifier, $authenticator, '', 'Unknown NAS');
         }
 
+        $this->touchRouter($router);
+
         $secret = $this->radiusSecret($router);
 
         if ($secret === null) {
@@ -310,6 +312,11 @@ class CudyRadiusService
         } catch (\Throwable) {
             return null;
         }
+    }
+
+    private function touchRouter(NetworkDevice $router): void
+    {
+        $router->forceFill(['last_seen_at' => now()])->save();
     }
 
     /**
