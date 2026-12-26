@@ -243,6 +243,7 @@ class PlatformBillingService
     {
         $aggregates = $this->paymentAggregates([$company->id]);
         $onlineSince = now()->subMinutes(NetworkDevice::ONLINE_WINDOW_MINUTES);
+        $cudyOnlineSince = now()->subMinutes(NetworkDevice::cudyOnlineWindowMinutes());
         $monthStart = Carbon::now($company->reportingTimezone())->startOfMonth()->utc();
 
         return [
@@ -263,7 +264,17 @@ class PlatformBillingService
                     ->where('company_id', $company->id)->where('type', 'router')->count(),
                 'routers_online' => NetworkDevice::query()
                     ->where('company_id', $company->id)->where('type', 'router')
-                    ->where('last_seen_at', '>', $onlineSince)->count(),
+                    ->where(function ($query) use ($onlineSince, $cudyOnlineSince) {
+                        $query->where(function ($inner) use ($onlineSince) {
+                            $inner->where(function ($type) {
+                                $type->whereNull('gateway_type')
+                                    ->orWhere('gateway_type', '!=', NetworkDevice::GATEWAY_CUDY);
+                            })->where('last_seen_at', '>', $onlineSince);
+                        })->orWhere(function ($inner) use ($cudyOnlineSince) {
+                            $inner->where('gateway_type', NetworkDevice::GATEWAY_CUDY)
+                                ->where('last_seen_at', '>', $cudyOnlineSince);
+                        });
+                    })->count(),
                 'active_sessions' => NetworkSession::query()
                     ->where('company_id', $company->id)->where('status', 'active')->count(),
                 'customers_total' => Customer::query()

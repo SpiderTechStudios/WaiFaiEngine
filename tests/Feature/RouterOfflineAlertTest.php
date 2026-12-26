@@ -135,6 +135,40 @@ class RouterOfflineAlertTest extends TestCase
         $this->assertNull($router->fresh()->offline_notified_at);
     }
 
+    public function test_cudy_router_is_not_flagged_offline_until_24_hours_without_activity(): void
+    {
+        $owner = $this->createUser([
+            'first_name' => 'Juma',
+            'last_name' => 'Ally',
+            'phone' => '0754000000',
+        ]);
+        $company = $this->createCompanyFor($owner, 'owner');
+        $router = app(RouterService::class)->create($company, [
+            'gateway_type' => NetworkDevice::GATEWAY_CUDY,
+            'name' => 'Cudy AP',
+            'lan_ip' => '10.1.30.1',
+            'gateway_id' => 'cudy-offline-test',
+        ], $owner);
+
+        $router->forceFill(['last_seen_at' => now()->subHour()])->save();
+
+        $this->artisan('routers:notify-offline')->assertExitCode(0);
+
+        $this->assertSame(0, SmsMessage::query()->count());
+        $this->assertTrue($router->fresh()->isOnline());
+
+        $router->forceFill(['last_seen_at' => now()->subMinutes(1441)])->save();
+
+        $this->artisan('routers:notify-offline')->assertExitCode(0);
+
+        $this->assertSame(1, SmsMessage::query()->count());
+        $this->assertSame(
+            'Hello Juma Ally, your router Cudy AP has been offline for 1440 minutes now. Please check',
+            SmsMessage::query()->firstOrFail()->text,
+        );
+        $this->assertFalse($router->fresh()->isOnline());
+    }
+
     private function router(Company $company, User $owner, string $name = 'Main Router'): NetworkDevice
     {
         return app(RouterService::class)->create($company, [

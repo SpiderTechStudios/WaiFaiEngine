@@ -15,6 +15,9 @@ class NetworkDevice extends Model
     /** A router is considered online when it checked in within this window. */
     public const ONLINE_WINDOW_MINUTES = 10;
 
+    /** Cudy APs have no periodic heartbeat; treat them online until this window. */
+    public const CUDY_ONLINE_WINDOW_MINUTES = 1440;
+
     public const GATEWAY_MIKROTIK = 'mikrotik';
 
     public const GATEWAY_RUIJIE = 'ruijie';
@@ -91,10 +94,22 @@ class NetworkDevice extends Model
         return $this->belongsTo(Company::class);
     }
 
+    public static function cudyOnlineWindowMinutes(): int
+    {
+        return max(1, (int) config('cudy.offline_after_minutes', self::CUDY_ONLINE_WINDOW_MINUTES));
+    }
+
+    public function onlineWindowMinutes(): int
+    {
+        return $this->gateway_type === self::GATEWAY_CUDY
+            ? self::cudyOnlineWindowMinutes()
+            : self::ONLINE_WINDOW_MINUTES;
+    }
+
     public function isOnline(): bool
     {
         return $this->last_seen_at !== null
-            && $this->last_seen_at->gt(now()->subMinutes(self::ONLINE_WINDOW_MINUTES));
+            && $this->last_seen_at->gt(now()->subMinutes($this->onlineWindowMinutes()));
     }
 
     public function networkStation(): BelongsTo

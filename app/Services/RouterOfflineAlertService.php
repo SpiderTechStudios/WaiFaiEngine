@@ -4,7 +4,6 @@ namespace App\Services;
 
 use App\Models\NetworkDevice;
 use App\Models\User;
-use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Log;
 
 class RouterOfflineAlertService
@@ -16,7 +15,6 @@ class RouterOfflineAlertService
     public function checkAndNotify(): int
     {
         $notified = 0;
-        $cutoff = now()->subMinutes(self::OFFLINE_AFTER_MINUTES);
 
         NetworkDevice::query()
             ->where('type', 'router')
@@ -24,17 +22,20 @@ class RouterOfflineAlertService
             ->where('status', '!=', 'inactive')
             ->with(['company.creator', 'company.memberships.role', 'company.memberships.user'])
             ->orderBy('id')
-            ->chunkById(100, function ($routers) use ($cutoff, &$notified) {
+            ->chunkById(100, function ($routers) use (&$notified) {
                 foreach ($routers as $router) {
-                    $this->processRouter($router, $cutoff, $notified);
+                    $this->processRouter($router, $notified);
                 }
             });
 
         return $notified;
     }
 
-    private function processRouter(NetworkDevice $router, Carbon $cutoff, int &$notified): void
+    private function processRouter(NetworkDevice $router, int &$notified): void
     {
+        $thresholdMinutes = $this->offlineAfterMinutes($router);
+        $cutoff = now()->subMinutes($thresholdMinutes);
+
         if (
             $router->offline_notified_at !== null
             && $router->last_seen_at->gt($router->offline_notified_at)
@@ -79,7 +80,7 @@ class RouterOfflineAlertService
             'Hello %s, your router %s has been offline for %d minutes now. Please check',
             $owner->name,
             $router->name,
-            self::OFFLINE_AFTER_MINUTES,
+            $thresholdMinutes,
         );
 
         try {
@@ -106,6 +107,15 @@ class RouterOfflineAlertService
 
         $router->forceFill(['offline_notified_at' => now()])->save();
         $notified++;
+    }
+
+    private function offlineAfterMinutes(NetworkDevice $router): int
+    {
+        if ($router->gateway_type === NetworkDevice::GATEWAY_CUDY) {
+            return NetworkDevice::cudyOnlineWindowMinutes();
+        }
+
+        return self::OFFLINE_AFTER_MINUTES;
     }
 
     private function resolveOwner(NetworkDevice $router): ?User

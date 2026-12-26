@@ -22,6 +22,12 @@ return [
 
     'enabled' => filter_var(env('CUDY_ENABLED', true), FILTER_VALIDATE_BOOLEAN),
 
+    /*
+    | Cudy APs send no periodic heartbeat (only on client auth/portal hits),
+    | so treat them offline only after this many minutes without activity.
+    */
+    'offline_after_minutes' => (int) env('CUDY_OFFLINE_AFTER_MINUTES', 1440),
+
     'recommended_firmware' => env('CUDY_RECOMMENDED_FIRMWARE', '2.4.4'),
 
     'protocol_version' => env('CUDY_PROTOCOL_VERSION', 'coovachilli-manual'),
